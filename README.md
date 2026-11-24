@@ -1,21 +1,57 @@
 # Sector Zero
 
-Sector Zero is a boot manager for older x86 PCs with a legacy BIOS. Its main use case is a PC that can start from PXE, floppy, or CD but cannot boot the USB device you want to use. Sector Zero will drive the USB controller, let you pick the device from a text menu, and keep it readable while its bootloader starts.
+Sector Zero is a text-mode boot manager for older x86 PCs with a legacy BIOS. Start it from PXE, floppy, CD, or a PCI option ROM. Its native USB drivers can then boot a stick, hard disk, or CD-ROM even when the firmware cannot boot that device itself.
 
-The menu is designed for both VGA and a two-way serial console on COM1 at 115200 8N1. A headless machine can use the serial path from startup through device selection. Output after the handoff depends on the selected bootloader and operating system.
+The same image supports VGA and a two-way serial console on COM1 (115200 8N1). VGA is optional. The serial path works without an i8042. After handoff, configure the next loader and OS for serial output too.
 
-**Project status:** design stage. The first end-to-end USB test will start Sector Zero from PXE, select a USB stick over serial, and verify that Syslinux loads an OpenWrt kernel from that stick.
+## Build and run
 
-## Planned boot support
+Build on Linux with GNU Make, GCC with 32-bit code generation, GNU binutils, NASM, Python 3, and xorriso.
 
-Sector Zero will start from PXE (directly or through PXELINUX), a 1.44 MB floppy, or a bootable CD. A self-contained PCI option ROM is also planned for cards with enough ROM capacity and systems with compatible firmware.
+```sh
+make
+qemu-system-i386 -machine pc,i8042=off -vga none -display none \
+  -monitor none -serial stdio -kernel build/sectorzero.lkrn \
+  -device usb-ehci,id=hc \
+  -drive if=none,id=stick,format=raw,file=stick.img,readonly=on \
+  -device usb-storage,bus=hc.0,port=1,drive=stick
+```
 
-From the menu, you can select one of the planned boot targets:
+Use a bootable disk image for `stick.img`. Arrow keys select a drive and Enter boots it. Digits 1–9 select the corresponding menu row. On a disk, P cycles through the four primary MBR partition slots and back to the whole disk. Escape restores the whole-disk selection. R rescans USB ports and media.
 
-- A USB stick or hard disk with a bootable MBR or partition.
-- A USB CD-ROM with an x86 El Torito no-emulation image.
-- A local hard disk, or a local bootable CD if the BIOS can read the optical drive.
+| Build output | How to use it |
+| --- | --- |
+| `sectorzero.lkrn` | Load it with a PXELINUX `LINUX` entry. It also works with QEMU's `-kernel`. |
+| `sectorzero.pxe` and `sectorzero.bin` | Put both files in the TFTP root and set the DHCP boot filename to `sectorzero.pxe`. The NBP downloads the core using the firmware's PXE API. |
+| `sectorzero.img` | A 1.44 MB BIOS floppy image. |
+| `sectorzero.iso` | A bootable El Torito CD image. |
+| `sectorzero.rom` | A self-contained PCI option ROM with a PnP boot entry. The default PCI IDs are for development. Build for a particular card with `make PCI_VENDOR=0xNNNN PCI_DEVICE=0xNNNN` using its actual IDs. Check its ROM capacity and firmware support. |
 
-USB storage support will cover UHCI, OHCI, and EHCI controllers. The first release targets devices connected directly to the PC and exposes USB storage to the next bootloader as read-only.
+Example for an existing PXELINUX configuration with the image in the TFTP root:
 
-See the [implementation and hardware test plan](ROADMAP.md) for the build order and acceptance criteria.
+```text
+SERIAL 0 115200
+LABEL sectorzero
+    LINUX ::sectorzero.lkrn
+```
+
+## Boot targets
+
+- **USB disk.** Directly attached USB Mass Storage Bulk-Only devices with 512-byte sectors. Sector Zero boots an MBR or a primary partition boot sector and serves the selected disk at BIOS drive `0x80`. Existing BIOS hard disks move up one drive number. Writes through the resident service return write-protect status.
+- **USB CD-ROM.** 2048-byte logical blocks and x86 El Torito no-emulation boot images. Sector Zero supplies the boot status and subsequent sector reads required by ISOLINUX.
+- **Local disk or CD.** Disks use BIOS EDD with a CHS fallback. A local CD needs firmware support for EDD optical reads.
+- **RAM disk.** An optional raw disk image passed as a Linux-protocol initrd can be chainloaded through the same read-only BIOS service. This also exercises the handoff independently of USB.
+
+The native drivers support EHCI, OHCI, UHCI, and directly attached HID boot keyboards. Use ports on the PC for both storage and keyboard. External hubs, xHCI, UEFI, El Torito floppy/hard-disk emulation, and disks that require SCSI READ CAPACITY(16) are outside this version. The read-only setting applies while using Sector Zero's BIOS interface. An OS with its own disk driver controls subsequent access.
+
+## Verification
+
+`make test` runs the QEMU/SeaBIOS suite with disposable media. The tests also need QEMU for x86, mtools, and the BIOS files from the Debian Syslinux, PXELINUX, and ISOLINUX packages. To boot an actual OpenWrt kernel through PXE → USB → MBR → Syslinux, run:
+
+```sh
+python3 tests/boot.py --case openwrt --openwrt /path/to/openwrt-x86-geode-generic-initramfs-kernel.bin
+```
+
+The OpenWrt test defaults to EHCI. Use `--openwrt-controller ohci` or `--openwrt-controller uhci` to select a USB 1.1 controller. Add `--log-dir build/test-logs` to keep the serial transcripts.
+
+The harness sends menu input, checks the first resident INT 13h read, and waits for OpenWrt preinit on COM1. The optical tests boot a second payload through ISOLINUX. Other cases exercise each entry image, BIOS CHS fallback, keyboard input, EHCI companion routing, disk remapping, write protection, and failed reads. The [hardware test matrix](ROADMAP.md#test-matrix) covers the ALIX 2D3, Advantech PCM-5825F, and Linutop 2.

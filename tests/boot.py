@@ -1,0 +1,492 @@
+"""QEMU integration tests. All writable media are disposable images."""
+
+import argparse
+import json
+import os
+import re
+import select
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "build"
+MENU = b"Esc back"
+SYSMODS = Path("/usr/lib/syslinux/modules/bios")
+CONTROLLERS = {"ehci": "usb-ehci", "ohci": "pci-ohci", "uhci": "piix3-usb-uhci"}
+CASES = [
+    "local",
+    "chs",
+    "floppy",
+    "cd",
+    "rom",
+    "pxe",
+    "pxelinux",
+    *CONTROLLERS,
+    "usb-cd",
+    "local-cd",
+    "ram",
+    "partition",
+    "late",
+    "bad",
+    "keyboard-ehci",
+    "keyboard-ohci",
+    "keyboard-uhci",
+    "keyboard-bios",
+    "resident",
+    "companion",
+    "read-retry",
+]
+
+
+class Guest:
+    def __init__(self, args, tmp, vga=False, ps2=False):
+        self.log = b""
+        self.pending = b""
+        self.qmp = str(tmp / "qmp")
+        self.proc = subprocess.Popen(
+            [
+                "qemu-system-i386",
+                "-machine",
+                "pc" if ps2 else "pc,i8042=off",
+                "-m",
+                "128",
+                "-accel",
+                "tcg",
+                "-vga",
+                "std" if vga else "none",
+                "-display",
+                "none",
+                "-serial",
+                "stdio",
+                "-monitor",
+                "none",
+                "-qmp",
+                f"unix:{self.qmp},server=on,wait=off",
+                "-no-reboot",
+                *args,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+
+    def wait(self, marker, seconds=15):
+        end = time.monotonic() + seconds
+        while marker not in self.pending:
+            left = end - time.monotonic()
+            if left <= 0 or not select.select([self.proc.stdout], [], [], left)[0]:
+                raise AssertionError(f"waiting for {marker!r}\n{self.log[-2200:]!r}")
+            chunk = os.read(self.proc.stdout.fileno(), 65536)
+            if not chunk:
+                raise AssertionError(f"guest exited\n{self.log[-2200:]!r}")
+            self.pending += chunk
+            self.log += chunk
+        before, self.pending = self.pending.split(marker, 1)
+        return before
+
+    def send(self, keys):
+        self.proc.stdin.write(keys)
+        self.proc.stdin.flush()
+
+    def command(self, command, **arguments):
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.connect(self.qmp)
+            stream = conn.makefile("rwb", buffering=0)
+            stream.readline()
+            for req in (
+                {"execute": "qmp_capabilities"},
+                {"execute": command, "arguments": arguments},
+            ):
+                stream.write(json.dumps(req).encode() + b"\n")
+                while True:
+                    result = json.loads(stream.readline())
+                    if "error" in result:
+                        raise AssertionError(result)
+                    if "return" in result:
+                        break
+
+    def close(self):
+        self.proc.terminate()
+        self.proc.wait(timeout=5)
+
+
+def run(*args):
+    subprocess.run(
+        list(map(str, args)), cwd=ROOT, check=True, stdout=subprocess.DEVNULL
+    )
+
+
+def entry(kind, tmp):
+    if kind == "chs":
+        core = tmp / "noedd.bin"
+        floppy = tmp / "noedd.img"
+        run("nasm", "-f", "bin", ROOT / "tests/noedd.asm", "-o", core)
+        run(
+            "nasm",
+            "-f",
+            "bin",
+            f'-DCORE_FILE="{core}"',
+            ROOT / "boot/floppy.asm",
+            "-o",
+            floppy,
+        )
+        return ["-drive", f"file={floppy},format=raw,if=floppy", "-boot", "a"]
+    if kind == "linux":
+        return ["-kernel", str(BUILD / "sectorzero.lkrn")]
+    if kind == "floppy":
+        return [
+            "-drive",
+            f"file={BUILD}/sectorzero.img,format=raw,if=floppy,readonly=on",
+            "-boot",
+            "a",
+        ]
+    if kind == "cd":
+        return ["-cdrom", str(BUILD / "sectorzero.iso"), "-boot", "d"]
+    if kind == "rom":
+        return ["-option-rom", str(BUILD / "sectorzero.rom"), "-nic", "none"]
+    if kind == "pxelinux":
+        tftp = tmp / "tftp"
+        tftp.mkdir(exist_ok=True)
+        for path in (
+            Path("/usr/lib/PXELINUX/pxelinux.0"),
+            SYSMODS / "ldlinux.c32",
+            BUILD / "sectorzero.lkrn",
+        ):
+            shutil.copy(path, tftp)
+        (tftp / "pxelinux.cfg").mkdir(exist_ok=True)
+        (tftp / "pxelinux.cfg/default").write_text(
+            "DEFAULT sz\nLABEL sz\n LINUX sectorzero.lkrn\n"
+        )
+        name = "pxelinux.0"
+    else:
+        tftp, name = BUILD, "sectorzero.pxe"
+    return ["-boot", "n", "-nic", f"user,model=e1000,tftp={tftp},bootfile={name}"]
+
+
+def syslinux_disk(tmp, kernel=None):
+    image = tmp / "syslinux.img"
+    with image.open("wb") as f:
+        f.truncate(32 << 20)
+    run("mformat", "-i", image, "::")
+    run("syslinux", "--install", image)
+    config = tmp / "syslinux.cfg"
+    if kernel:
+        label, file, filename = (
+            "LINUX openwrt.bin\n APPEND console=ttyS0,115200n8",
+            kernel,
+            "openwrt.bin",
+        )
+    else:
+        file = tmp / "next.bs"
+        run("nasm", "-DOPTICAL", "-f", "bin", ROOT / "tests/record.asm", "-o", file)
+        with file.open("r+b") as sector:
+            sector.truncate(512)
+        label, filename = "BOOT next.bs", "next.bs"
+    config.write_text(f"SERIAL 0 115200\nDEFAULT probe\nLABEL probe\n {label}\n")
+    for source, name in (
+        (config, "syslinux.cfg"),
+        (SYSMODS / "ldlinux.c32", "ldlinux.c32"),
+        (file, filename),
+    ):
+        run("mcopy", "-o", "-i", image, source, "::" + name)
+    return image
+
+
+def partitioned(tmp, volume):
+    disk = tmp / "partitioned.img"
+    mbr = bytearray(512)
+    code = Path("/usr/lib/syslinux/mbr/mbr.bin").read_bytes()
+    mbr[: len(code)] = code
+    count = volume.stat().st_size // 512
+    mbr[446:462] = struct.pack(
+        "<B3sB3sII", 0x80, b"\x20\x21\0", 6, b"\xfe\xff\xff", 2048, count
+    )
+    mbr[510:] = b"\x55\xaa"
+    with disk.open("wb") as out, volume.open("rb") as src:
+        out.write(mbr)
+        out.seek(2048 * 512)
+        shutil.copyfileobj(src, out)
+        out.seek(2048 * 512 + 28)
+        out.write(struct.pack("<I", 2048))
+    return disk
+
+
+def usb_args(controller, image, optical=False):
+    args = ["-device", CONTROLLERS[controller] + ",id=hc"]
+    args += [
+        "-drive",
+        f"if=none,id=medium,file={image},format=raw,readonly=on,media={'cdrom' if optical else 'disk'}",
+    ]
+    args += [
+        "-device",
+        "usb-bot,bus=hc.0,port=1,id=bot",
+        "-device",
+        ("scsi-cd" if optical else "scsi-hd") + ",bus=bot.0,drive=medium",
+    ]
+    return args
+
+
+def isolinux_cd(tmp):
+    directory = tmp / "iso"
+    directory.mkdir(exist_ok=True)
+    for path in (Path("/usr/lib/ISOLINUX/isolinux.bin"), SYSMODS / "ldlinux.c32"):
+        shutil.copy(path, directory)
+    run(
+        "nasm",
+        "-DOPTICAL",
+        "-f",
+        "bin",
+        ROOT / "tests/record.asm",
+        "-o",
+        directory / "probe.bs",
+    )
+    with (directory / "probe.bs").open("r+b") as sector:
+        sector.truncate(512)
+    (directory / "isolinux.cfg").write_text(
+        "SERIAL 0 115200\nDEFAULT probe\nLABEL probe\n BOOT probe.bs\n"
+    )
+    image = tmp / "payload.iso"
+    run(
+        "xorriso",
+        "-as",
+        "mkisofs",
+        "-quiet",
+        "-b",
+        "isolinux.bin",
+        "-no-emul-boot",
+        "-boot-load-size",
+        "4",
+        "-boot-info-table",
+        "-o",
+        image,
+        directory,
+    )
+    return image
+
+
+def select_drive(guest, menu, target):
+    choices = re.findall(
+        rb"^[ >]+((?:USB|BIOS|RAM) (?:disk|CD-ROM)) ", menu, re.MULTILINE
+    )
+    if target not in choices:
+        raise AssertionError(f"{target!r} missing from {menu!r}")
+    guest.send(str(choices.index(target) + 1).encode())
+    guest.wait(MENU)
+    guest.send(b"\r")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--case", choices=[*CASES, "openwrt"], action="append")
+    parser.add_argument("--openwrt", type=Path)
+    parser.add_argument("--openwrt-controller", choices=CONTROLLERS, default="ehci")
+    parser.add_argument(
+        "--log-dir", type=Path, help="save each guest's serial transcript"
+    )
+    args = parser.parse_args()
+    if args.log_dir:
+        args.log_dir.mkdir(parents=True, exist_ok=True)
+    cases = args.case or CASES.copy()
+    if "openwrt" in cases and not args.openwrt:
+        parser.error("the openwrt case requires --openwrt PATH")
+    if args.openwrt and "openwrt" not in cases:
+        cases.append("openwrt")
+    with tempfile.TemporaryDirectory(dir=BUILD) as work:
+        tmp = Path(work)
+        disk = tmp / "probe.img"
+        run("nasm", "-f", "bin", ROOT / "tests/record.asm", "-o", disk)
+        with disk.open("ab") as f:
+            f.truncate(2 << 20)
+        for name in cases:
+            media, target, success = [], None, b"PAYLOAD READ OK"
+            start = (
+                name if name in {"floppy", "cd", "rom", "pxe", "pxelinux"} else "linux"
+            )
+            if name == "local":
+                media = ["-drive", f"file={disk},format=raw,if=ide"]
+                target = b"BIOS disk"
+            if name == "chs":
+                legacy = tmp / "chs.img"
+                run(
+                    "nasm",
+                    "-DCHS_TEST",
+                    "-f",
+                    "bin",
+                    ROOT / "tests/record.asm",
+                    "-o",
+                    legacy,
+                )
+                with legacy.open("ab") as f:
+                    f.truncate(2 << 20)
+                start, target = "chs", b"BIOS disk"
+                media = ["-drive", f"file={legacy},format=raw,if=ide"]
+            if name in CONTROLLERS:
+                media = usb_args(name, disk)
+                target = b"USB disk"
+            if name == "openwrt":
+                start, target, success = "pxe", b"USB disk", b"Linux version"
+                media = usb_args(
+                    args.openwrt_controller,
+                    partitioned(tmp, syslinux_disk(tmp, args.openwrt)),
+                )
+            if name == "ram":
+                media = ["-initrd", str(syslinux_disk(tmp))]
+                target, success = b"RAM disk", b"ISOLINUX PAYLOAD OK"
+            if name == "partition":
+                media = usb_args("ehci", partitioned(tmp, syslinux_disk(tmp)))
+                target, success = b"USB disk", b"ISOLINUX PAYLOAD OK"
+            if name == "late":
+                media = [
+                    "-device",
+                    "usb-ehci,id=hc",
+                    "-drive",
+                    f"file={disk},if=none,id=late,format=raw,readonly=on",
+                    "-drive",
+                    f"file={disk},if=none,id=again,format=raw,readonly=on",
+                ]
+            if name == "resident":
+                virtual = tmp / "resident.img"
+                run(
+                    "nasm",
+                    "-DRESIDENT_TEST",
+                    "-f",
+                    "bin",
+                    ROOT / "tests/record.asm",
+                    "-o",
+                    virtual,
+                )
+                with virtual.open("ab") as f:
+                    f.truncate(2 << 20)
+                existing = tmp / "existing.img"
+                shutil.copy(disk, existing)
+                with existing.open("r+b") as f:
+                    f.seek(512)
+                    f.write(b"BIOS")
+                media = [
+                    "-drive",
+                    f"file={existing},format=raw,if=ide",
+                    *usb_args("ehci", virtual),
+                ]
+                target = b"USB disk"
+            if name == "bad":
+                bad = tmp / "bad.img"
+                bad.write_bytes(bytes(512 * 64))
+                media = usb_args("ehci", bad)
+            if name == "read-retry":
+                image = tmp / "retry.img"
+                run(
+                    "nasm",
+                    "-DRETRY_TEST",
+                    "-f",
+                    "bin",
+                    ROOT / "tests/record.asm",
+                    "-o",
+                    image,
+                )
+                with image.open("r+b") as f:
+                    f.truncate(2 << 20)
+                    f.seek(37 * 512)
+                    f.write(b"DATA")
+                config = tmp / "blkdebug.conf"
+                config.write_text(
+                    '[inject-error]\nevent = "read_aio"\nsector = "37"\nerrno = "5"\nonce = "on"\nimmediately = "on"\n'
+                )
+                media, target = (
+                    usb_args("ehci", f"blkdebug:{config}:{image}"),
+                    b"USB disk",
+                )
+            if name.startswith("keyboard-") and name != "keyboard-bios":
+                hc = name.split("-")[1]
+                media = [*usb_args(hc, disk), "-device", "usb-kbd,bus=hc.0,port=2"]
+            if name in ("companion", "keyboard-bios"):
+                media = usb_args("ehci", disk)
+                if name == "companion":
+                    media[1] = "ich9-usb-ehci1,id=hc"
+                    media += [
+                        "-device",
+                        "ich9-usb-uhci1,masterbus=hc.0,firstport=0",
+                        "-device",
+                        "usb-kbd,bus=hc.0,port=2,usb_version=1",
+                    ]
+                else:
+                    media += ["-cpu", "pentium"]
+            if name in ("usb-cd", "local-cd"):
+                iso = isolinux_cd(tmp)
+                if name == "usb-cd":
+                    media, target = usb_args("ehci", iso, True), b"USB CD-ROM"
+                else:
+                    media, target = ["-cdrom", str(iso)], b"BIOS CD-ROM"
+                success = b"ISOLINUX PAYLOAD OK"
+            guest = Guest(
+                entry(start, tmp) + media,
+                tmp,
+                vga=name.startswith("keyboard-"),
+                ps2=name == "keyboard-bios",
+            )
+            try:
+                menu = guest.wait(MENU, 35)
+                if name == "late":
+                    assert b"USB disk" not in menu
+                    guest.command(
+                        "device_add",
+                        driver="usb-storage",
+                        id="stick",
+                        bus="hc.0",
+                        drive="late",
+                    )
+                    time.sleep(0.25)
+                    guest.send(b"r")
+                    menu = guest.wait(MENU)
+                    assert b"USB disk" in menu
+                    guest.command("device_del", id="stick")
+                    time.sleep(0.25)
+                    guest.send(b"r")
+                    assert b"USB disk" not in guest.wait(MENU)
+                    guest.command(
+                        "device_add", driver="usb-storage", bus="hc.0", drive="again"
+                    )
+                    time.sleep(0.25)
+                    guest.send(b"r")
+                    menu = guest.wait(MENU)
+                    target = b"USB disk"
+                if name == "bad":
+                    select_drive(guest, menu, b"USB disk")
+                    guest.wait(b"Boot failed")
+                    guest.wait(MENU)
+                if name.startswith("keyboard-") or name == "companion":
+                    assert b"USB disk" in menu
+                    guest.command(
+                        "human-monitor-command", **{"command-line": "sendkey down"}
+                    )
+                    after = guest.wait(MENU)
+                    assert b"> USB disk" in after
+                    guest.command(
+                        "human-monitor-command", **{"command-line": "sendkey ret"}
+                    )
+                    guest.wait(success)
+                if target:
+                    if name == "partition":
+                        guest.send(b"2p")
+                        guest.wait(b"partition 1")
+                        guest.send(b"\r")
+                    else:
+                        select_drive(guest, menu, target)
+                    if target.startswith((b"USB", b"RAM")):
+                        guest.wait(b"first INT 13h read")
+                    guest.wait(success, 80)
+                    if name == "openwrt":
+                        guest.wait(b"init: - preinit -", 60)
+                print("PASS", name, flush=True)
+            finally:
+                if args.log_dir:
+                    (args.log_dir / f"{name}.log").write_bytes(guest.log)
+                guest.close()
+
+
+if __name__ == "__main__":
+    main()

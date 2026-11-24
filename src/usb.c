@@ -1,0 +1,377 @@
+#include "usb.h"
+
+static struct host hosts[8];
+static struct device devices[24];
+static unsigned nh, nd;
+static u8 next_address = 1;
+static bool scanned;
+static u32 tag;
+static u8 config[512] ALIGN(16);
+static u8 bounce[4096] ALIGN(4096);
+bool reg_wait(struct host *h, unsigned off, u32 mask, u32 value, unsigned ms)
+{
+    u32 end = deadline(ms);
+    do {
+        if ((reg(h, off) & mask) == value)
+            return true;
+    } while (!expired(end));
+    return false;
+}
+static void discover(u16 id, u32 cls)
+{
+    if ((cls >> 8) != 0x0c03 || nh == COUNT(hosts))
+        return;
+    u8 type = cls;
+    if (type != UHCI && type != OHCI && type != EHCI)
+        return;
+    u32 bar = pci_read(id, type == UHCI ? 0x20 : 0x10);
+    if (!bar || bar == ~0u)
+        return;
+    if (type == UHCI ? !(bar & 1) : (bar & 1))
+        return;
+    if (type != UHCI && (bar & 6) == 4 && pci_read(id, 0x14))
+        return;
+    u32 base = bar & (type == UHCI ? ~31u : ~15u);
+    if (!base || (type == UHCI && base > 0xffe0))
+        return;
+    struct host *h = &hosts[nh++];
+    h->type = type;
+    h->pci = id;
+    h->pci_id = pci_read(id, 0);
+    h->base = base;
+    pci_write(id, 4, (pci_read(id, 4) & 0xffff) | 4 | (type == UHCI ? 1 : 2));
+}
+static int transfer(struct device *d, struct pipe *p, unsigned token, void *buf, unsigned len,
+                    bool periodic)
+{
+    if (!d->h->ready || !p->packet)
+        return -1;
+    struct transfer t = {d, p, buf, len, token, periodic};
+    int n;
+    switch (d->h->type) {
+    case EHCI:
+        n = ehci_transfer(&t);
+        break;
+    case OHCI:
+        n = ohci_transfer(&t);
+        break;
+    default:
+        n = uhci_transfer(&t);
+        break;
+    }
+    if (n >= 0) {
+        unsigned packets = n ? ((unsigned)n + p->packet - 1) / p->packet : 1;
+        if (n > 0 && (unsigned)n < len && !(n % p->packet))
+            packets++;
+        p->toggle ^= packets & 1;
+    }
+    return n;
+}
+struct setup {
+    u8 type, request;
+    u16 value, index, len;
+} PACK;
+static int control(struct device *d, u8 type, u8 req, u16 value, u16 index, void *buf, u16 len)
+{
+    struct setup s = {type, req, value, index, len};
+    d->ctrl.toggle = 0;
+    if (transfer(d, &d->ctrl, SETUP, &s, 8, false) != 8)
+        return -1;
+    d->ctrl.toggle = 1;
+    int n = len ? transfer(d, &d->ctrl, (type & 128) ? IN : OUT, buf, len, false) : 0;
+    if (n < 0)
+        return -1;
+    d->ctrl.toggle = 1;
+    return transfer(d, &d->ctrl, (type & 128) ? OUT : IN, 0, 0, false) < 0 ? -1 : n;
+}
+struct cbw {
+    u32 sig, tag, len;
+    u8 flags, lun, cdb_len, cmd[16];
+} PACK;
+struct csw {
+    u32 sig, tag, residue;
+    u8 status;
+} PACK;
+static bool scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsigned len)
+{
+    struct cbw cb = {.sig = 0x43425355,
+                     .tag = ++tag,
+                     .len = len,
+                     .flags = 0x80,
+                     .cdb_len = d->atapi ? 12 : clen};
+    struct csw cs = {0};
+    memcpy(cb.cmd, cmd, clen);
+    if (transfer(d, &d->out, OUT, &cb, sizeof cb, false) != (int)sizeof cb)
+        goto recover;
+    unsigned pos = 0;
+    while (pos < len) {
+        unsigned part = len - pos;
+        if (part > sizeof bounce)
+            part = sizeof bounce;
+        int got = transfer(d, &d->in, IN, bounce, part, false);
+        if (got < 0)
+            goto recover;
+        memcpy((u8 *)buf + pos, bounce, got);
+        pos += got;
+        if ((unsigned)got < part)
+            break;
+    }
+    if (transfer(d, &d->in, IN, &cs, sizeof cs, false) != (int)sizeof cs || cs.sig != 0x53425355 ||
+        cs.tag != cb.tag || cs.status > 1)
+        goto recover;
+    return !cs.status && !cs.residue && pos == len;
+recover:
+    control(d, 0x21, 0xff, 0, d->iface, 0, 0);
+    control(d, 2, 1, 0, 128 | d->in.ep, 0, 0);
+    control(d, 2, 1, 0, d->out.ep, 0, 0);
+    d->in.toggle = d->out.toggle = 0;
+    return false;
+}
+static u32 be32(const u8 *p)
+{
+    return ((u32)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
+}
+static bool publish(struct device *d)
+{
+    for (unsigned i = 0; i < drive_count; i++)
+        if ((drives[i].kind == USB_DISK || drives[i].kind == USB_CD) &&
+            drives[i].id == (unsigned)(d - devices))
+            return true;
+    u8 cmd[10] = {0x12, 0, 0, 0, 36}, info[36];
+    if (!scsi(d, cmd, 6, info, sizeof info))
+        return false;
+    unsigned type = info[0] & 31;
+    if (type != 0 && type != 5)
+        return false;
+    u8 capacity[8];
+    for (unsigned retry = 0; retry < 5; retry++) {
+        memset(cmd, 0, sizeof cmd);
+        cmd[0] = 0x25;
+        if (scsi(d, cmd, 10, capacity, 8)) {
+            u32 size = be32(capacity + 4), last = be32(capacity);
+            if (size != (type == 5 ? 2048u : 512u) || last == ~0u || drive_count == COUNT(drives))
+                return false;
+            drives[drive_count++] = (struct drive){type == 5 ? USB_CD : USB_DISK, d - devices, size,
+                                                   (u64)last + 1, false};
+            return true;
+        }
+        u8 sense[18];
+        memset(cmd, 0, sizeof cmd);
+        cmd[0] = 3;
+        cmd[4] = 18;
+        scsi(d, cmd, 6, sense, sizeof sense);
+        delay(100);
+    }
+    return false;
+}
+static bool enumerate(struct device *d)
+{
+    d->ctrl.packet = d->speed == HIGH ? 64 : 8;
+    if (control(d, 0x80, 6, 0x100, 0, config, 8) != 8)
+        return false;
+    u8 packet = config[7];
+    if (packet != 8 && packet != 16 && packet != 32 && packet != 64)
+        return false;
+    d->ctrl.packet = packet;
+    if (next_address >= 128 || control(d, 0, 5, next_address, 0, 0, 0) < 0)
+        return false;
+    d->addr = next_address++;
+    delay(3);
+    if (control(d, 0x80, 6, 0x200, 0, config, 9) != 9)
+        return false;
+    unsigned size = config[2] | (config[3] << 8);
+    if (size < 9 || size > sizeof config ||
+        control(d, 0x80, 6, 0x200, 0, config, size) != (int)size)
+        return false;
+    u8 cfg = config[5], role = 0;
+    for (unsigned i = 0; i + 2 <= size;) {
+        u8 *p = config + i;
+        if (p[0] < 2 || i + p[0] > size)
+            return false;
+        if (p[1] == 4 && p[0] >= 9) {
+            role = 0;
+            if (!p[3] && p[5] == 8 && p[7] == 0x50 && (p[6] == 6 || p[6] == 2 || p[6] == 5)) {
+                role = 1;
+                d->iface = p[2];
+                d->atapi = p[6] != 6;
+            }
+            if (!p[3] && p[5] == 3 && p[6] == 1 && p[7] == 1) {
+                role = 2;
+                d->key_iface = p[2];
+            }
+        }
+        if (p[1] == 5 && p[0] >= 7) {
+            struct pipe ep = {p[2] & 15, 0, (p[4] | (p[5] << 8)) & 0x7ff};
+            if (role == 1 && (p[3] & 3) == 2) {
+                if (p[2] & 128)
+                    d->in = ep;
+                else
+                    d->out = ep;
+            }
+            if (role == 2 && (p[2] & 128) && (p[3] & 3) == 3)
+                d->key = ep;
+        }
+        i += p[0];
+    }
+    if (control(d, 0, 9, cfg, 0, 0, 0) < 0)
+        return false;
+    d->storage = d->in.packet && d->out.packet;
+    if (d->key.packet && control(d, 0x21, 11, 0, d->key_iface, 0, 0) >= 0) {
+        d->keyboard = true;
+        control(d, 0x21, 10, 0, d->key_iface, 0, 0);
+    }
+    return true;
+}
+static void forget_devices(void)
+{
+    /* Disable every root port before reusing USB addresses. A keyboard and a
+       replacement disk may swap ports between two menu scans. */
+    for (unsigned i = 0; i < nh; i++) {
+        struct host *h = hosts + i;
+        if (!h->ready)
+            continue;
+        for (unsigned p = 0; p < h->ports; p++) {
+            if (h->type == EHCI) {
+                unsigned off = 0x44 + 4 * p;
+                wr(h, off, reg(h, off) & ~0x202eu);
+            } else if (h->type == OHCI)
+                wr(h, 0x54 + 4 * p, 1);
+            else {
+                u16 port = h->base + 16 + 2 * p;
+                outw(port, inw(port) & ~0xeu);
+            }
+        }
+    }
+    unsigned keep = 0;
+    for (unsigned i = 0; i < drive_count; i++)
+        if (drives[i].kind != USB_DISK && drives[i].kind != USB_CD)
+            drives[keep++] = drives[i];
+    drive_count = keep;
+    nd = 0;
+    next_address = 1;
+}
+void usb_scan(void)
+{
+    if (!scanned) {
+        visit_pci(discover);
+        for (unsigned pass = 0; pass < 2; pass++)
+            for (unsigned i = 0; i < nh; i++) {
+                struct host *h = hosts + i;
+                if ((h->type != EHCI) != pass)
+                    continue;
+                h->ready = h->type == EHCI   ? ehci_init(h)
+                           : h->type == OHCI ? ohci_init(h)
+                                             : uhci_init(h);
+                say(h->type == EHCI ? "EHCI" : h->type == OHCI ? "OHCI" : "UHCI");
+                say(h->ready ? " ready\n" : " unavailable\n");
+            }
+        scanned = true;
+    } else
+        forget_devices();
+    delay(100);
+    for (unsigned pass = 0; pass < 2; pass++)
+        for (unsigned i = 0; i < nh; i++) {
+            struct host *h = hosts + i;
+            if (!h->ready || (h->type != EHCI) != pass)
+                continue;
+            for (unsigned p = 0; p < h->ports; p++) {
+                if (nd == COUNT(devices))
+                    continue;
+                int s = h->type == EHCI   ? ehci_port(h, p)
+                        : h->type == OHCI ? ohci_port(h, p)
+                                          : uhci_port(h, p);
+                if (s < 0)
+                    continue;
+                struct device *d = &devices[nd];
+                memset(d, 0, sizeof *d);
+                d->h = h;
+                d->port = p;
+                d->speed = s;
+                if (enumerate(d))
+                    nd++;
+            }
+        }
+    for (unsigned i = 0; i < nd; i++)
+        if (devices[i].storage)
+            publish(devices + i);
+}
+bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
+{
+    if (n >= nd || !count || count > 65535)
+        return false;
+    unsigned size = 0;
+    for (unsigned i = 0; i < drive_count; i++)
+        if ((drives[i].kind == USB_DISK || drives[i].kind == USB_CD) && drives[i].id == n)
+            size = drives[i].block;
+    if (!size)
+        return false;
+    u8 cmd[10] = {0x28, 0, lba >> 24, lba >> 16, lba >> 8, lba, 0, count >> 8, count};
+    for (int retry = 0; retry < 2; retry++)
+        if (scsi(devices + n, cmd, sizeof cmd, buf, count * size))
+            return true;
+    return false;
+}
+void usb_finish(int keep_device)
+{
+    for (unsigned i = 0; i < nh; i++) {
+        struct host *h = hosts + i;
+        if (!h->ready || (keep_device >= 0 && devices[keep_device].h == h))
+            continue;
+        if (h->type == EHCI) {
+            wr(h, 0, 0);
+            reg_wait(h, 4, 1 << 12, 1 << 12, 100);
+        } else if (h->type == OHCI)
+            wr(h, 4, 0);
+        else
+            outw(h->base, 0);
+        pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffff) & ~4u);
+    }
+}
+void usb_location(unsigned id)
+{
+    struct device *d = devices + id;
+    say(d->h->type == EHCI ? "EHCI" : d->h->type == OHCI ? "OHCI" : "UHCI");
+    say(" port ");
+    unsigned p = d->port + 1;
+    char n[3] = {0};
+    if (p >= 10) {
+        n[0] = '1';
+        n[1] = '0' + p - 10;
+    } else
+        n[0] = '0' + p;
+    say(n);
+}
+int usb_key(void)
+{
+    static u32 next;
+    if (!expired(next))
+        return 0;
+    next = deadline(15);
+    for (unsigned i = 0; i < nd; i++)
+        if (devices[i].keyboard) {
+            struct device *d = devices + i;
+            u8 report[8];
+            if (transfer(d, &d->key, IN, report, 8, true) != 8)
+                continue;
+            u8 code = report[2], prev = d->lastkey;
+            d->lastkey = code;
+            if (code == prev)
+                continue;
+            switch (code) {
+            case 0x52:
+                return KEY_UP;
+            case 0x51:
+                return KEY_DOWN;
+            case 0x28:
+                return '\r';
+            case 0x29:
+                return KEY_ESC;
+            case 0x15:
+                return 'r';
+            default:
+                if (code >= 0x1e && code <= 0x26)
+                    return '1' + code - 0x1e;
+            }
+        }
+    return 0;
+}

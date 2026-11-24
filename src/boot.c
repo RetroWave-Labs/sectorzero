@@ -1,0 +1,424 @@
+#include "core.h"
+
+struct drive drives[32];
+unsigned drive_count;
+extern u8 virtual_id, local_cd, disk_count, resident_end[];
+void console_init(void);
+bool enable_a20(void);
+int get_key(void);
+static struct drive selected;
+static u8 last_status;
+struct dap {
+    u8 size, pad;
+    u16 count, off, seg;
+    u64 lba;
+} PACK;
+struct parameters {
+    u16 len, flags;
+    u32 cyl, heads, spt;
+    u64 blocks;
+    u16 size;
+} PACK;
+struct partition {
+    u8 active, first[3], type, last[3];
+    u32 start, length;
+} PACK;
+struct cdstatus {
+    u8 size, media, drive, controller;
+    u32 lba;
+    u16 device, buffer, segment, count;
+    u8 geometry[3];
+} PACK;
+static struct cdstatus cd;
+static bool first_read;
+static u8 sector[2048] ALIGN(16);
+static u8 local_buffer[2048] ALIGN(16);
+
+static void *farptr(u16 seg, u16 off)
+{
+    return (void *)(((u32)seg << 4) + off);
+}
+static bool disk_bios(u8 id, unsigned fn)
+{
+    regs.a = fn << 8;
+    regs.d = id;
+    bios(0x13);
+    return !(regs.flags & 1);
+}
+static bool edd(u8 id)
+{
+    regs.b = 0x55aa;
+    return disk_bios(id, 0x41) && (u16)regs.b == 0xaa55 && (regs.c & 1);
+}
+static void find_bios(u8 id, bool optical)
+{
+    struct parameters p = {.len = sizeof p};
+    bool ext = edd(id);
+    u32 heads, spt, cyl;
+    if (ext) {
+        regs.ds = phys(&p) >> 4;
+        regs.si = phys(&p) & 15;
+        if (disk_bios(id, 0x48) && p.len >= sizeof p) {
+            if (p.size != (optical ? 2048 : 512) || !p.blocks)
+                return;
+            struct drive found = {optical ? BIOS_CD : BIOS_DISK, id, p.size, p.blocks, true};
+            if (!optical || read_blocks(&found, 16, 1, sector))
+                drives[drive_count++] = found;
+            return;
+        }
+    }
+    if (optical || !disk_bios(id, 8))
+        return;
+    heads = ((regs.d >> 8) & 255) + 1;
+    spt = regs.c & 63;
+    cyl = ((regs.c >> 8) & 255) + ((regs.c & 0xc0) << 2) + 1;
+    if (spt)
+        drives[drive_count++] = (struct drive){BIOS_DISK, id, 512, cyl * heads * spt, false};
+}
+static bool local_read(const struct drive *d, u32 lba, void *out)
+{
+    struct dap packet = {16, 0, 1, phys(local_buffer) & 15, phys(local_buffer) >> 4, lba};
+    if (d->edd) {
+        for (int i = 0; i < 2; i++) {
+            packet.count = 1;
+            regs.ds = phys(&packet) >> 4;
+            regs.si = phys(&packet) & 15;
+            if (disk_bios(d->id, 0x42)) {
+                memcpy(out, local_buffer, d->block);
+                return true;
+            }
+            disk_bios(d->id, 0);
+        }
+    }
+    if (d->kind == BIOS_CD || !disk_bios(d->id, 8))
+        return false;
+    unsigned spt = regs.c & 63, heads = ((regs.d >> 8) & 255) + 1;
+    if (!spt)
+        return false;
+    unsigned track = lba / spt, cyl = track / heads;
+    if (cyl > 1023)
+        return false;
+    for (unsigned i = 0; i < 2; i++) {
+        regs.a = 0x0201;
+        regs.c = ((cyl & 255) << 8) | ((cyl >> 2) & 0xc0) | (lba % spt + 1);
+        regs.d = ((track % heads) << 8) | d->id;
+        regs.es = phys(local_buffer) >> 4;
+        regs.b = phys(local_buffer) & 15;
+        bios(0x13);
+        if (!(regs.flags & 1)) {
+            memcpy(out, local_buffer, 512);
+            return true;
+        }
+        disk_bios(d->id, 0);
+    }
+    return false;
+}
+bool read_blocks(const struct drive *d, u32 lba, unsigned n, void *out)
+{
+    if (!n || (u64)lba + n > d->blocks)
+        return false;
+    if (d->kind == RAM_DISK) {
+        memcpy(out, (void *)(ram_start + 512 * lba), 512 * n);
+        return true;
+    }
+    if (d->kind == USB_DISK || d->kind == USB_CD)
+        return usb_read(d->id, lba, n, out);
+    for (unsigned i = 0; i < n; i++)
+        if (!local_read(d, lba + i, (u8 *)out + i * d->block))
+            return false;
+    return true;
+}
+static u32 cylinders(void)
+{
+    u64 n = selected.blocks;
+    u32 c = n > 1024u * 255 * 63 ? 1024 : ((u32)n / (255 * 63));
+    return c ? c : 1;
+}
+static bool resident_read(u64 lba, unsigned n, void *p)
+{
+    if (!n || n > 127 || lba > 0xffffffffu)
+        return false;
+    u64 end = (u64)phys(p) + n * selected.block;
+    if (end > 0x100000000ull || (phys(p) < phys(resident_end) && end > resident_base))
+        return false;
+    if (first_read) {
+        serial("Sector Zero: first INT 13h read\n");
+        first_read = false;
+    }
+    return read_blocks(&selected, lba, n, p);
+}
+void service(void)
+{
+    u8 fn = regs.a >> 8, status = 0;
+    void *ds_si = farptr(regs.ds, regs.si);
+    u8 *buf = farptr(regs.es, regs.b);
+    unsigned cyl = cylinders() - 1;
+    switch (fn) {
+    case 0:
+    case 0x10:
+        break;
+    case 1:
+        status = last_status;
+        break;
+    case 2: {
+        unsigned s = regs.c & 63, h = (regs.d >> 8) & 255,
+                 c = ((regs.c >> 8) & 255) | ((regs.c & 0xc0) << 2);
+        if (!s || h == 255 || !resident_read((c * 255 + h) * 63 + s - 1, (u8)regs.a, buf))
+            status = 4;
+        break;
+    }
+    case 3:
+    case 5:
+    case 0x43:
+        status = 3;
+        break;
+    case 8:
+        regs.c = ((cyl & 255) << 8) | ((cyl >> 2) & 0xc0) | 63;
+        regs.d = (254 << 8) | *(volatile u8 *)0x475;
+        break;
+    case 0x15:
+        regs.c = (u32)selected.blocks >> 16;
+        regs.d = (u16)selected.blocks;
+        regs.a = 0x0300;
+        regs.flags = 0;
+        return;
+    case 0x41:
+        if ((u16)regs.b != 0x55aa) {
+            status = 1;
+            break;
+        }
+        regs.b = 0xaa55;
+        regs.c = 5;
+        regs.a = 0x3000;
+        regs.flags = 0;
+        return;
+    case 0x42: {
+        struct dap *p = ds_si;
+        void *dest = farptr(p->seg, p->off);
+        if (p->size >= 24 && p->seg == 0xffff && p->off == 0xffff) {
+            u64 flat;
+            memcpy(&flat, (u8 *)p + 16, sizeof flat);
+            if (flat > 0xffffffffu) {
+                p->count = 0;
+                status = 4;
+                break;
+            }
+            dest = (void *)(u32)flat;
+        }
+        if (p->size < 16 || p->pad || !resident_read(p->lba, p->count, dest)) {
+            p->count = 0;
+            status = 4;
+        }
+        break;
+    }
+    case 0x48: {
+        struct parameters *p = ds_si;
+        if (p->len < 26) {
+            status = 1;
+            break;
+        }
+        *p = (struct parameters){26, 2, cyl + 1, 255, 63, selected.blocks, selected.block};
+        break;
+    }
+    case 0x4b:
+        if ((selected.kind == USB_CD || selected.kind == BIOS_CD) && (u8)regs.a == 1)
+            memcpy(ds_si, &cd, sizeof cd);
+        else
+            status = 1;
+        break;
+    default:
+        status = 1;
+    }
+    regs.a = (regs.a & 0xffff00ffu) | (status << 8);
+    regs.flags = status ? 1 : 0;
+    last_status = status;
+}
+static bool optical_boot(const struct drive *d)
+{
+    u32 catalog = 0;
+    for (unsigned i = 16; i < 64; i++) {
+        if (!read_blocks(d, i, 1, sector))
+            return false;
+        if (sector[1] != 'C' || sector[2] != 'D' || sector[3] != '0' || sector[4] != '0' ||
+            sector[5] != '1')
+            return false;
+        if (sector[0] == 255)
+            return false;
+        const char *id = "EL TORITO SPECIFICATION";
+        unsigned j = 0;
+        while (id[j] && sector[7 + j] == id[j])
+            j++;
+        if (!sector[0] && !id[j]) {
+            memcpy(&catalog, sector + 71, 4);
+            break;
+        }
+    }
+    if (!catalog || !read_blocks(d, catalog, 1, sector))
+        return false;
+    u16 sum = 0;
+    for (unsigned i = 0; i < 32; i += 2)
+        sum += sector[i] | (sector[i + 1] << 8);
+    if (sum || sector[0] != 1 || sector[30] != 0x55 || sector[31] != 0xaa)
+        return false;
+    bool x86 = sector[1] == 0;
+    for (unsigned i = 32; i + 32 <= sizeof sector; i += 32) {
+        u8 *e = sector + i;
+        if (e[0] == 0x90 || e[0] == 0x91) {
+            x86 = e[1] == 0;
+            continue;
+        }
+        if (!x86 || e[0] != 0x88 || e[1] != 0)
+            continue;
+        u16 seg = e[2] | (e[3] << 8), count = e[6] | (e[7] << 8);
+        if (!seg)
+            seg = 0x7c0;
+        u32 lba;
+        memcpy(&lba, e + 8, 4);
+        u32 target = (u32)seg << 4, bytes = (u32)count * 512;
+        if (!bytes || target < 0x500 || target + bytes > resident_base)
+            return false;
+        cd = (struct cdstatus){
+            .size = sizeof cd, .drive = 0xe0, .lba = lba, .segment = seg, .count = count};
+        jump_address = target;
+        for (unsigned j = 0; j < bytes; j += 2048) {
+            if (!read_blocks(d, lba + j / 2048, 1, sector))
+                return false;
+            memcpy((void *)(target + j), sector, bytes - j < 2048 ? bytes - j : 2048);
+        }
+        return true;
+    }
+    return false;
+}
+static bool boot(unsigned index, int part)
+{
+    selected = drives[index];
+    jump_si = 0;
+    bool optical = selected.kind == USB_CD || selected.kind == BIOS_CD;
+    if (optical) {
+        if (!optical_boot(&selected))
+            return false;
+    } else {
+        if (!read_blocks(&selected, 0, 1, sector))
+            return false;
+        if (part >= 0) {
+            memcpy((void *)0x600, sector, 512);
+            struct partition *p = (void *)(0x600 + 446 + part * 16);
+            if (!p->type || !p->length || !read_blocks(&selected, p->start, 1, sector))
+                return false;
+            jump_si = phys(p);
+        }
+        if (sector[510] != 0x55 || sector[511] != 0xaa)
+            return false;
+        jump_address = 0x7c00;
+        memcpy((void *)jump_address, sector, 512);
+    }
+    say("Boot image read. Starting bootloader.\n");
+    usb_finish(selected.kind == USB_DISK || selected.kind == USB_CD ? selected.id : -1);
+    if (selected.kind == USB_DISK || selected.kind == USB_CD || selected.kind == RAM_DISK) {
+        virtual_id = boot_drive = optical ? 0xe0 : 0x80;
+        if (!optical && *(volatile u8 *)0x475 < 127)
+            ++*(volatile u8 *)0x475;
+        disk_count = *(volatile u8 *)0x475;
+        first_read = true;
+        bios(0xf0);
+    } else {
+        boot_drive = selected.id;
+        if (optical) {
+            local_cd = 1;
+            virtual_id = cd.drive = boot_drive;
+            bios(0xf0);
+        }
+    }
+    bios(0xf1);
+    return false;
+}
+static void show(unsigned pos, int part)
+{
+    say("\nSector Zero\n");
+    for (unsigned i = 0; i < drive_count; i++) {
+        say(i == pos ? " > " : "   ");
+        const struct drive *d = drives + i;
+        switch (d->kind) {
+        case USB_DISK:
+            say("USB disk");
+            break;
+        case USB_CD:
+            say("USB CD-ROM");
+            break;
+        case RAM_DISK:
+            say("RAM disk");
+            break;
+        case BIOS_DISK:
+            say("BIOS disk");
+            break;
+        default:
+            say("BIOS CD-ROM");
+        }
+        say(" ");
+        if (d->kind == USB_CD || d->kind == USB_DISK)
+            usb_location(d->id);
+        else if (d->kind != RAM_DISK)
+            hex(d->id);
+        if (i == pos && part >= 0) {
+            char name[] = "  partition 1";
+            name[12] += (char)part;
+            say(name);
+        }
+        say("\n");
+    }
+    say("Up/Down select, Enter boot, P partition, R rescan, Esc back\n");
+}
+void menu(void)
+{
+    timer_init();
+    console_init();
+    say("\nSector Zero starting\n");
+    bool extended = enable_a20();
+    if (extended && ram_start >= 0x100000 && ram_bytes >= 512 && ram_start + ram_bytes >= ram_start)
+        drives[drive_count++] = (struct drive){RAM_DISK, 0, 512, ram_bytes / 512, false};
+    unsigned count = *(volatile u8 *)0x475;
+    if (count > 8)
+        count = 8;
+    for (unsigned i = 0; i < count; i++)
+        find_bios(0x80 + i, false);
+    for (unsigned i = 0; i < 4; i++)
+        find_bios(0xe0 + i, true);
+    if (extended)
+        usb_scan();
+    else
+        say("A20 unavailable. BIOS drives only.\n");
+    unsigned pos = 0;
+    int part = -1;
+    show(pos, part);
+    for (;;) {
+        int c = get_key();
+        if (!c)
+            continue;
+        if (c == 'r' || c == 'R') {
+            if (extended)
+                usb_scan();
+            pos = 0;
+            part = -1;
+        } else if (c == KEY_ESC)
+            part = -1;
+        else if (!drive_count)
+            continue;
+        else if (c == KEY_UP) {
+            pos = (pos + drive_count - 1) % drive_count;
+            part = -1;
+        } else if (c == KEY_DOWN) {
+            pos = (pos + 1) % drive_count;
+            part = -1;
+        } else if (c >= '1' && c <= '9' && (unsigned)(c - '1') < drive_count) {
+            pos = c - '1';
+            part = -1;
+        } else if ((c == 'p' || c == 'P') && drives[pos].block == 512)
+            part = part == 3 ? -1 : part + 1;
+        else if (c == '\r' || c == '\n') {
+            if (!boot(pos, part))
+                say("Boot failed: unreadable or invalid boot image.\n");
+        } else
+            continue;
+        show(pos, part);
+    }
+}

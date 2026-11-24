@@ -1,0 +1,232 @@
+#include "core.h"
+
+void *memset(void *to, int value, size_t size)
+{
+    u8 *p = to;
+    while (size--)
+        *p++ = value;
+    return to;
+}
+void *memcpy(void *to, const void *from, size_t size)
+{
+    u8 *d = to;
+    const u8 *s = from;
+    while (size--)
+        *d++ = *s++;
+    return to;
+}
+void bios(u8 op)
+{
+    bios_op = op;
+    firmware();
+}
+
+static u16 previous;
+static u32 elapsed;
+static u16 counter(void)
+{
+    outb(0x43, 0x80); /* latch channel 2 */
+    u16 lo = inb(0x42);
+    return lo | ((u16)inb(0x42) << 8);
+}
+void timer_init(void)
+{
+    outb(0x61, (inb(0x61) & ~2u) | 1);
+    outb(0x43, 0xb4);
+    outb(0x42, 0);
+    outb(0x42, 0);
+    previous = counter();
+}
+u32 ticks(void)
+{
+    u16 now = counter();
+    elapsed += (u16)(previous - now);
+    previous = now;
+    return elapsed;
+}
+u32 deadline(unsigned ms)
+{
+    return ticks() + ms * 1194;
+}
+bool expired(u32 end)
+{
+    return (int32_t)(ticks() - end) >= 0;
+}
+void delay(unsigned ms)
+{
+    u32 end = deadline(ms);
+    while (!expired(end)) {
+    }
+}
+
+static bool uart, vga;
+static volatile u8 a20_probe;
+static bool a20_enabled(void)
+{
+    volatile u8 *high = (volatile u8 *)(phys(&a20_probe) + 0x100000);
+    u8 original = a20_probe, upper = *high;
+    a20_probe = (u8)~upper;
+    bool enabled = *high == upper;
+    a20_probe = original;
+    return enabled;
+}
+bool enable_a20(void)
+{
+    if (a20_enabled())
+        return true;
+    u8 gate = inb(0x92);
+    if (gate != 0xff)
+        outb(0x92, (gate & ~1u) | 2);
+    if (a20_enabled())
+        return true;
+    regs.a = 0x2401;
+    bios(0x15);
+    return a20_enabled();
+}
+static void put_serial(char c)
+{
+    if (!uart)
+        return;
+    u32 end = deadline(20);
+    while (!(inb(0x3fd) & 0x20))
+        if (expired(end))
+            return;
+    outb(0x3f8, c);
+}
+void serial(const char *s)
+{
+    while (*s) {
+        if (*s == '\n')
+            put_serial('\r');
+        put_serial(*s++);
+    }
+}
+void say(const char *s)
+{
+    serial(s);
+    if (!vga)
+        return;
+    while (*s) {
+        if (*s == '\n') {
+            regs.a = 0xe0d;
+            regs.b = 7;
+            bios(0x10);
+        }
+        regs.a = 0xe00 | (u8)*s++;
+        regs.b = 7;
+        bios(0x10);
+    }
+}
+void hex(u32 n)
+{
+    char buf[9];
+    for (int i = 7; i >= 0; i--) {
+        buf[i] = "0123456789abcdef"[n & 15];
+        n >>= 4;
+    }
+    buf[8] = 0;
+    say(buf);
+}
+u32 pci_read(u16 id, u8 off)
+{
+    outl(0xcf8, 0x80000000u | ((u32)id << 8) | (off & 0xfc));
+    return inl(0xcfc);
+}
+void pci_write(u16 id, u8 off, u32 v)
+{
+    outl(0xcf8, 0x80000000u | ((u32)id << 8) | (off & 0xfc));
+    outl(0xcfc, v);
+}
+/* Scan configured PCI buses. Visit each bus only once. */
+static u8 buses[256];
+void visit_pci(void (*visit)(u16, u32))
+{
+    memset(buses, 0, sizeof buses);
+    buses[0] = 1;
+    for (unsigned bus = 0; bus < 256; bus++)
+        if (buses[bus])
+            for (unsigned slot = 0; slot < 32; slot++) {
+                u16 id = (bus << 8) | (slot << 3);
+                if ((pci_read(id, 0) & 0xffff) == 0xffff)
+                    continue;
+                unsigned functions = (pci_read(id, 0xc) & 0x800000) ? 8 : 1;
+                for (unsigned f = 0; f < functions; f++) {
+                    if ((pci_read(id + f, 0) & 0xffff) == 0xffff)
+                        continue;
+                    u32 cls = pci_read(id + f, 8) >> 8;
+                    if ((cls >> 8) == 0x0604)
+                        buses[(pci_read(id + f, 0x18) >> 8) & 255] = 1;
+                    visit(id + f, cls);
+                }
+            }
+}
+static void display(u16 id, u32 cls)
+{
+    (void)id;
+    if ((cls >> 8) == 0x0300 || (cls >> 8) == 0x0001)
+        vga = true;
+}
+void console_init(void)
+{
+    outb(0x3fb, 0x80);
+    outb(0x3f8, 1);
+    outb(0x3f9, 0);
+    outb(0x3fb, 3);
+    outb(0x3f9, 0);
+    outb(0x3fa, 7);
+    outb(0x3fc, 3);
+    uart = inb(0x3fd) != 0xff;
+    /* ISA VGA adapters can provide a video option ROM without any PCI function. */
+    const volatile u16 *vector = (volatile u16 *)(0x10 * 4);
+    u32 video_entry = ((u32)vector[1] << 4) + vector[0];
+    vga = video_entry >= 0xc0000 && video_entry < 0xe0000 && *(volatile u16 *)0xc0000 == 0xaa55;
+    visit_pci(display);
+}
+int get_key(void)
+{
+    static unsigned state;
+    static u32 end;
+    if (uart && (inb(0x3fd) & 1)) {
+        int c = inb(0x3f8);
+        if (state == 1 && (c == '[' || c == 'O')) {
+            state = 2;
+            end = deadline(80);
+            return 0;
+        }
+        if (state == 2) {
+            state = 0;
+            return c == 'A' ? KEY_UP : c == 'B' ? KEY_DOWN : 0;
+        }
+        state = 0;
+        if (c == 27) {
+            state = 1;
+            end = deadline(80);
+            return 0;
+        }
+        return c;
+    }
+    if (state && expired(end)) {
+        state = 0;
+        return KEY_ESC;
+    }
+    int key = usb_key();
+    if (key)
+        return key;
+    if (vga) {
+        regs.a = 0x0100;
+        bios(0x16);
+        if (!(regs.flags & 0x40)) {
+            regs.a = 0;
+            bios(0x16);
+            u8 scan = regs.a >> 8, ascii = regs.a;
+            if (scan == 72)
+                return KEY_UP;
+            if (scan == 80)
+                return KEY_DOWN;
+            if (ascii == 27)
+                return KEY_ESC;
+            return ascii;
+        }
+    }
+    return 0;
+}
