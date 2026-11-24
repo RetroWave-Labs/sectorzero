@@ -1,0 +1,44 @@
+# Implementation and hardware test plan
+
+## 1. Start the core and reach the menu
+
+Use one freestanding 32-bit x86 C core with small 16-bit assembly entry points and BIOS call wrappers. Start with the existing PXELINUX workflow. On a PC with VGA, offer a text menu and BIOS keyboard input. On a headless PC, bring up COM1 at 115200 8N1 early enough to show startup diagnostics and accept input. The serial path must work with VGA and the i8042 absent.
+
+Support arrow keys and Enter for selection, and Escape to go back. Use the PIT for bounded driver waits so timing works on machines with an unreliable TSC. The first QEMU test boots over PXE and selects a local BIOS disk through the serial menu.
+
+## 2. Prove the handoff before adding USB
+
+Start a BIOS disk from its MBR or a selected partition boot sector. Use BIOS Enhanced Disk Drive (EDD) reads where available and fall back to CHS within its addressable range. Pass the expected BIOS drive number to the next stage.
+
+Use a RAM-backed disk to develop the resident INT 13h service. Present the selected disk as drive `0x80`, preserve access to existing BIOS disks, and reserve the handler's code and buffers in the memory map seen by the next loader. Implement the read, geometry, status, and EDD calls that the next loader uses. Return write-protect status for writes to the virtual disk.
+
+The test passes when Syslinux reads its next stage from the RAM disk through INT 13h. Record separate serial diagnostics for finding the device, reading the boot sector, and servicing the first read after handoff.
+
+## 3. Boot from USB storage
+
+Discover PCI controllers by class and implement EHCI, OHCI, and UHCI. Handle EHCI companion routing for full- and low-speed devices. Use polling with deadlines, so enumeration and transfers also work on shared interrupt lines. Provide a menu rescan for devices that become ready late.
+
+Keep USB Mass Storage Bulk-Only Transport separate from the controller drivers. Connect its SCSI read path to the resident disk service. Implement USB HID boot keyboards for the menu so a directly attached keyboard remains usable after native controller takeover.
+
+The first end-to-end disk test is PXE → Sector Zero → USB stick → Syslinux → OpenWrt. The kernel must print to `ttyS0` at 115200 8N1. A menu entry for the stick or a message printed before the jump is only an intermediate result.
+
+## 4. Add optical media and package the entry points
+
+For USB CD-ROM, read 2048-byte logical blocks, validate the El Torito catalog, and load an x86 no-emulation boot image. Keep optical reads and El Torito boot status available to ISOLINUX after handoff. Reuse this path for local optical media when BIOS EDD can read the drive. Test with an ISO that loads a payload after ISOLINUX starts.
+
+Ship a PXELINUX-compatible `LINUX` image, a direct PXE network bootstrap program that fetches the core using firmware TFTP, a 1.44 MB floppy image, and an El Torito bootable ISO. For a PCI option ROM, package the core with a Plug and Play Bootstrap Entry Vector (BEV). Verify the ROM checksum, the firmware boot menu entry, and the size against the selected card before a hardware test.
+
+## Test matrix
+
+| Platform | What to verify |
+| --- | --- |
+| QEMU with SeaBIOS | Test a non-Geode CPU, each USB controller family, headless serial with i8042 disabled, and VGA with a USB keyboard. Attach the test disk and optical drive to the emulated USB bus. Exercise PXE, floppy, CD, and option ROM entry, a late device, a missing device, and a recoverable read error. |
+| PC Engines ALIX 2D3 | Boot from PXE and use only the serial console to select the Kingston USB stick. Capture the OpenWrt kernel banner after Syslinux runs. |
+| Advantech PCM-5825F | Boot a stick on the OHCI-only Compaq ZFMicro controller (`0e11:a0f8`). Exercise repeated reads and queue restarts, and check the VGA menu with the AT keyboard. Linux applies a short delay when reactivating control and bulk queues on this chip. |
+| Linutop 2 (FIC ION603) | Boot from PXE, select the USB disk with a USB keyboard after controller takeover, and reach the payload. EHCI, OHCI, and Ethernet share IRQ 11 on this board. |
+
+Record emulator and physical results separately. All three available physical boards are Geode-based. UHCI coverage initially comes from QEMU.
+
+## References
+
+Plop 5 and the standard and serial builds of Plop 6 informed the initial feature and hardware comparison. GRUB's USB drivers separate controller scheduling from mass storage. Syslinux MEMDISK and ISOLINUX provide examples of the real-mode disk interface and consumers to boot in tests. RetroLoader provides a comparison for BIOS disk access and switching between real and protected mode. [RetroLoader source reviewed](https://github.com/ages2001/RetroLoader/tree/c2456cb0b9055311020a921e11a6082b59cf0194)
