@@ -79,7 +79,7 @@ u32 ticks(void);
 bool expired(u32);
 u32 deadline(unsigned ms);
 void delay(unsigned ms);
-_Noreturn void warm_reboot(void);
+_Noreturn void reboot_to_firmware(void);
 u32 pci_read(u16 id, u8 off);
 void pci_write(u16 id, u8 off, u32);
 void usb_scan(void);

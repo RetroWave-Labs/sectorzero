@@ -127,9 +127,11 @@ void hex(u32 n)
     buf[8] = 0;
     say(buf);
 }
-_Noreturn void warm_reboot(void)
+_Noreturn void reboot_to_firmware(void)
 {
-    *(volatile u16 *)0x472 = 0x1234; /* BIOS warm POST flag */
+    /* Firmware owns USB again after reset. Request a full POST so it
+       can enumerate the keyboard before handing off to a PXE menu. */
+    *(volatile u16 *)0x472 = 0;
     u32 end = deadline(50);
     u8 status;
     do {

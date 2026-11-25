@@ -623,7 +623,7 @@ static void accept_keyboard_report(struct device *d, const u8 report[8])
             for (unsigned i = 0; i < nh; i++)
                 if (hosts[i].ready)
                     stop_host(&hosts[i]);
-            warm_reboot();
+            reboot_to_firmware();
         }
         u16 key = hid_bios_key(usage, report[0], locks);
         trace_hid_down(usage);

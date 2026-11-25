@@ -27,6 +27,7 @@ CASES = [
     "rom",
     "pxe",
     "pxelinux",
+    "lpxelinux-reboot",
     *CONTROLLERS,
     "usb-cd",
     "local-cd",
@@ -186,20 +187,24 @@ def entry(kind, tmp):
         return ["-cdrom", str(BUILD / "sectorzero.iso"), "-boot", "d"]
     if kind == "rom":
         return ["-option-rom", str(BUILD / "sectorzero.rom"), "-nic", "none"]
-    if kind == "pxelinux":
+    if kind in ("pxelinux", "lpxelinux-reboot"):
         tftp = tmp / "tftp"
         tftp.mkdir(exist_ok=True)
-        for path in (
-            Path("/usr/lib/PXELINUX/pxelinux.0"),
-            SYSMODS / "ldlinux.c32",
-            BUILD / "sectorzero.lkrn",
-        ):
+        name = "pxelinux.0"
+        modules = ["ldlinux.c32"]
+        cfg = "DEFAULT sz\nLABEL sz\n LINUX sectorzero.lkrn\n"
+        if kind == "lpxelinux-reboot":
+            name = "lpxelinux.0"
+            modules += ["menu.c32", "libcom32.c32", "libutil.c32"]
+            # With no timeout, only keyboard navigation can launch Sector Zero.
+            cfg = ("SERIAL 0 115200\nUI menu.c32\nTIMEOUT 0\nMENU TITLE Network boot\n"
+                   "LABEL stay\n MENU DEFAULT\n MENU LABEL Stay in menu\n COM32 menu.c32\n"
+                   "LABEL sz\n MENU LABEL Launch Sector Zero\n LINUX sectorzero.lkrn\n")
+        for path in (Path("/usr/lib/PXELINUX") / name, BUILD / "sectorzero.lkrn",
+                     *(SYSMODS / module for module in modules)):
             shutil.copy(path, tftp)
         (tftp / "pxelinux.cfg").mkdir(exist_ok=True)
-        (tftp / "pxelinux.cfg/default").write_text(
-            "DEFAULT sz\nLABEL sz\n LINUX sectorzero.lkrn\n"
-        )
-        name = "pxelinux.0"
+        (tftp / "pxelinux.cfg/default").write_text(cfg)
     else:
         tftp, name = BUILD, "sectorzero.pxe"
     return ["-boot", "n", "-nic", f"user,model=e1000,tftp={tftp},bootfile={name}"]
@@ -318,6 +323,24 @@ def select_drive(guest, menu, target):
     guest.send(b"\r")
 
 
+def launch_from_network_menu(guest):
+    guest.wait(b"Network boot", 35)
+    guest.wait(b"Launch Sector Zero")
+    guest.press("down")
+    guest.press("ret")
+    guest.wait(b"Sector Zero starting")
+
+
+def boot_usb_prompt(guest, menu):
+    assert b"USB disk EHCI port 1" in menu
+    target = b"> USB disk EHCI port 1"
+    if target not in menu:
+        guest.press("down")
+        assert target in guest.wait(MENU)
+    guest.press("ret")
+    guest.wait(b"boot:")
+
+
 def check_hid_actions(guest):
     # Input events describe physical transitions. QEMU injects no autorepeat.
     guest.key_event("down", True)
@@ -388,10 +411,11 @@ def main():
         for name in cases:
             media, target, success = [], None, b"PAYLOAD READ OK"
             hid_actions = name in ("hid-actions", "hid-actions-i8042")
-            uhci_keyboard = name == "syslinux-uhci-keyboard" or hid_actions
+            network_reboot = name == "lpxelinux-reboot"
+            uhci_keyboard = name == "syslinux-uhci-keyboard" or hid_actions or network_reboot
             syslinux_keyboard = uhci_keyboard or name in ("syslinux-usb-keyboard", "syslinux-keyboard-trace")
             start = (
-                name if name in {"floppy", "cd", "rom", "pxe", "pxelinux"} else "linux"
+                name if name in {"floppy", "cd", "rom", "pxe", "pxelinux", "lpxelinux-reboot"} else "linux"
             )
             if name == "local":
                 media = ["-drive", f"file={disk},format=raw,if=ide"]
@@ -453,7 +477,13 @@ def main():
                 keyhc = "piix3-usb-uhci" if uhci_keyboard else "pci-ohci,num-ports=4"
                 port = 2 if uhci_keyboard else 4
                 media = usb_args("ehci", partitioned(tmp, syslinux_disk(tmp, prompt=True)))
-                if name == "hid-actions-i8042":
+                if network_reboot:
+                    media[1] = "ich9-usb-ehci1,id=hc"
+                    media += [
+                        "-device", "ich9-usb-uhci1,masterbus=hc.0,firstport=0",
+                        "-device", "usb-kbd,bus=hc.0,port=2,usb_version=1",
+                    ]
+                elif name == "hid-actions-i8042":
                     media += ["-device", "usb-kbd,id=typing_kbd,bus=hc.0,port=2"]
                 else:
                     media += [
@@ -569,18 +599,19 @@ def main():
                 tmp,
                 vga=name.startswith("keyboard-") or syslinux_keyboard or name == "disk-trace",
                 ps2=name in ("keyboard-bios", "hid-actions-i8042"),
-                reboot=hid_actions,
+                reboot=hid_actions or network_reboot,
             )
             try:
+                if network_reboot:
+                    launch_from_network_menu(guest)
+                    boot_usb_prompt(guest, guest.wait(MENU, 35))
+                    guest.press("ctrl-alt-delete")
+                    launch_from_network_menu(guest)
                 menu = guest.wait(MENU, 35)
                 if hid_actions:
                     check_hid_actions(guest)
                 elif syslinux_keyboard:
-                    assert b"USB disk EHCI port 1" in menu
-                    guest.press("down")
-                    assert b"> USB disk EHCI port 1" in guest.wait(MENU)
-                    guest.press("ret")
-                    guest.wait(b"boot:")
+                    boot_usb_prompt(guest, menu)
                     if start == "debug":
                         # Tap at a steady cadence regardless of the guest's echo.
                         taps = "v" * 10 if uhci_keyboard else "aabbcc"
