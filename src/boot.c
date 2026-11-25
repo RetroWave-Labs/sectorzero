@@ -387,6 +387,7 @@ void menu(void)
     console_init();
     say("\nSector Zero starting\n");
     debug_puts("VGA disk trace enabled\n");
+    scan_progress_begin("Scanning devices ");
     bool extended = enable_a20();
     if (extended && ram_start >= 0x100000 && ram_bytes >= 512 && ram_start + ram_bytes >= ram_start)
         drives[drive_count++] = (struct drive){RAM_DISK, 0, 512, ram_bytes / 512, false};
@@ -401,6 +402,7 @@ void menu(void)
         usb_scan();
     else
         say("A20 unavailable. BIOS drives only.\n");
+    scan_progress_end();
     unsigned pos = 0;
     int part = -1;
     show(pos, part);
@@ -413,8 +415,11 @@ void menu(void)
             reboot_to_firmware();
         }
         if (c == 'r' || c == 'R') {
-            if (extended)
+            if (extended) {
+                scan_progress_begin("Rescanning USB ");
                 usb_scan();
+                scan_progress_end();
+            }
             pos = 0;
             part = -1;
         } else if (!drive_count)

@@ -74,6 +74,13 @@ static inline u32 bios_ticks_since(u32 now, u32 previous)
     return now >= previous ? now - previous : now + 0x1800b0 - previous;
 }
 
+#ifdef SECTORZERO_DEBUG
+#define scan_progress_begin(label) ((void)0)
+#define scan_progress_end() ((void)0)
+#else
+void scan_progress_begin(const char *label);
+void scan_progress_end(void);
+#endif
 void timer_init(void);
 u32 ticks(void);
 bool expired(u32);

@@ -36,6 +36,7 @@ CASES = [
     "partition",
     "late",
     "late-ohci",
+    "scan-progress",
     "ohci-queue-recovery",
     "bad",
     "bad-trace",
@@ -510,6 +511,8 @@ def main():
             if name == "partition":
                 media = usb_args("ehci", partitioned(tmp, syslinux_disk(tmp)))
                 target, success = b"USB disk", b"ISOLINUX PAYLOAD OK"
+            if name == "scan-progress":
+                media = ["-device", "pci-ohci"]
             if name in ("late", "late-ohci"):
                 controller = CONTROLLERS["ohci" if name == "late-ohci" else "ehci"]
                 media = [
@@ -599,7 +602,7 @@ def main():
             guest = Guest(
                 entry(start, tmp) + media,
                 tmp,
-                vga=name.startswith("keyboard-") or syslinux_keyboard or name == "disk-trace",
+                vga=name.startswith("keyboard-") or syslinux_keyboard or name in ("disk-trace", "scan-progress"),
                 ps2=name in ("keyboard-bios", "hid-actions-i8042"),
                 reboot=hid_actions or network_reboot or name == "serial-reboot",
             )
@@ -618,7 +621,21 @@ def main():
                     assert reset and re.search(r"\[CONFIGFLAG\] = 0x0+\b", shutdown), shutdown
                     assert re.search(r"usb_uhci_mmio_writew addr 0x0+, val 0x0*2\b", shutdown), shutdown
                     assert re.search(r"usb_uhci_mmio_writew addr 0x0*12, val 0x0+\b", shutdown), shutdown
+                if name == "scan-progress":
+                    for label in (b"Scanning devices ", b"Rescanning USB "):
+                        guest.wait(label + b"|\b/\b-\b")
+                        screen = tmp / "progress.vga"
+                        guest.command("pmemsave", val=0xb8000, size=80 * 25 * 2, filename=str(screen))
+                        chars = screen.read_bytes()[::2]
+                        assert any(label + bytes([c]) in chars for c in b"|/-\\"), chars
+                        guest.wait(b"\\\b")
+                        guest.wait(b" \b\r\n")
+                        if label.startswith(b"Scanning"):
+                            guest.wait(MENU)
+                            guest.send(b"r")
                 menu = guest.wait(MENU, 35)
+                if start == "debug":
+                    assert b"Scanning devices " not in menu
                 if name == "serial-reboot":
                     for key in (b"x", b"X"):
                         assert b"disk " not in menu

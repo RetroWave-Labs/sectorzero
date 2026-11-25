@@ -30,7 +30,7 @@ Ship a PXELINUX-compatible `LINUX` image, a direct PXE network bootstrap program
 
 ## TODO
 
-- [ ] Show progress on the active console between `Sector Zero starting` and the boot menu in the non-trace build. Initialization can take several seconds on older hardware.
+- [x] Show a rotating indicator on COM1 and VGA during startup and manual USB rescans in the normal build.
 
 ## Test matrix
 

@@ -21,6 +21,7 @@ void bios(u8 op)
     firmware();
 }
 
+static bool uart, vga;
 static u16 previous;
 static u32 elapsed;
 static u16 counter(void)
@@ -48,9 +49,63 @@ u32 deadline(unsigned ms)
 {
     return ticks() + ms * 1194;
 }
+#ifndef SECTORZERO_DEBUG
+static bool spinning, scan_message;
+static unsigned spin_frame;
+static u32 next_frame;
+
+/* Leave both cursors on the animation cell. Updating VGA memory directly
+   avoids entering the BIOS while a controller transaction is outstanding. */
+static void draw_frame(char c)
+{
+    char frame[] = {c, '\b', 0};
+    serial(frame);
+    if (!vga)
+        return;
+    u8 mode = *(volatile u8 *)0x449, page = *(volatile u8 *)0x462;
+    u16 cols = *(volatile u16 *)0x44a;
+    if ((mode > 3 && mode != 7) || page >= 8 || !cols)
+        return;
+    u16 cursor = *(volatile u16 *)(0x450 + 2 * page);
+    unsigned col = cursor & 255, row = cursor >> 8;
+    unsigned offset = *(volatile u16 *)0x44e + 2 * (row * cols + col);
+    if (col < cols && offset < 0x8000)
+        *(volatile u8 *)((mode == 7 ? 0xb0000u : 0xb8000u) + offset) = c;
+}
+
+static void animate_scan(u32 now)
+{
+    if (spinning && !scan_message && (int32_t)(now - next_frame) >= 0) {
+        next_frame = now + 125 * 1194;
+        draw_frame("|/-\\"[spin_frame++ % 4]);
+    }
+}
+
+void scan_progress_begin(const char *label)
+{
+    say(label);
+    spin_frame = 0;
+    next_frame = ticks();
+    scan_message = false;
+    spinning = true;
+    animate_scan(next_frame);
+}
+
+void scan_progress_end(void)
+{
+    spinning = false;
+    draw_frame(' ');
+    say("\n");
+}
+#endif
+
 bool expired(u32 end)
 {
-    return (int32_t)(ticks() - end) >= 0;
+    u32 now = ticks();
+#ifndef SECTORZERO_DEBUG
+    animate_scan(now);
+#endif
+    return (int32_t)(now - end) >= 0;
 }
 void delay(unsigned ms)
 {
@@ -59,7 +114,6 @@ void delay(unsigned ms)
     }
 }
 
-static bool uart, vga;
 static volatile u8 a20_probe;
 static bool a20_enabled(void)
 {
@@ -89,7 +143,7 @@ static void put_serial(char c)
         return;
     u32 end = deadline(20);
     while (!(inb(0x3fd) & 0x20))
-        if (expired(end))
+        if ((int32_t)(ticks() - end) >= 0)
             return;
     outb(0x3f8, c);
 }
@@ -101,7 +155,7 @@ void serial(const char *s)
         put_serial(*s++);
     }
 }
-void say(const char *s)
+static void console_write(const char *s)
 {
     serial(s);
     if (!vga)
@@ -116,6 +170,22 @@ void say(const char *s)
         regs.b = 7;
         bios(0x10);
     }
+}
+void say(const char *s)
+{
+#ifndef SECTORZERO_DEBUG
+    if (spinning && *s) {
+        if (!scan_message) {
+            draw_frame(' ');
+            console_write("\n");
+        }
+        const char *end = s;
+        while (*end)
+            end++;
+        scan_message = end[-1] != '\n';
+    }
+#endif
+    console_write(s);
 }
 void hex(u32 n)
 {
