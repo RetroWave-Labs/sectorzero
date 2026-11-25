@@ -33,7 +33,7 @@ Ship a PXELINUX-compatible `LINUX` image, a direct PXE network bootstrap program
 | Platform | What to verify |
 | --- | --- |
 | QEMU with SeaBIOS | Test a non-Geode CPU, each USB controller family, headless serial with i8042 disabled, and VGA with a USB keyboard. Attach the test disk and optical drive to the emulated USB bus. Exercise PXE, floppy, CD, and option ROM entry, a late device, a missing device, and a recoverable read error. |
-| PC Engines ALIX 2D3 | Boot from PXE and use only the serial console to select the Kingston USB stick. Capture the OpenWrt kernel banner after Syslinux runs. |
+| PC Engines ALIX 2D3 | **Passed on hardware, 2026-11-25.** After PXE startup, the operator selected the Kingston stick on EHCI port 1 over serial. Sector Zero reported the first resident INT 13h read, then Syslinux 6.04 EDD loaded `/openwrt.bin`. SSH confirmed OpenWrt SNAPSHOT running Linux 6.18.64 with `BOOT_IMAGE=/openwrt.bin console=ttyS0,115200n8`. |
 | Advantech PCM-5825F | Boot a stick on the OHCI-only Compaq ZFMicro controller (`0e11:a0f8`). Exercise repeated reads and queue restarts, and check the VGA menu with the AT keyboard. Linux applies a short delay when reactivating control and bulk queues on this chip. |
 | Linutop 2 (FIC ION603) | Boot from PXE, select the USB disk with a USB keyboard after controller takeover, and reach the payload. EHCI, OHCI, and Ethernet share IRQ 11 on this board. |
 
