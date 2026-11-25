@@ -152,15 +152,24 @@ _Noreturn void reboot_to_firmware(void)
         __asm__ volatile("hlt");
 }
 
-u32 pci_read(u16 id, u8 off)
+static void pci_select(u16 id, u8 off)
 {
     outl(0xcf8, 0x80000000u | ((u32)id << 8) | (off & 0xfc));
+}
+u32 pci_read(u16 id, u8 off)
+{
+    pci_select(id, off);
     return inl(0xcfc);
 }
 void pci_write(u16 id, u8 off, u32 v)
 {
-    outl(0xcf8, 0x80000000u | ((u32)id << 8) | (off & 0xfc));
+    pci_select(id, off);
     outl(0xcfc, v);
+}
+void pci_write16(u16 id, u8 off, u16 v)
+{
+    pci_select(id, off);
+    outw(0xcfc + (off & 2), v);
 }
 /* Scan configured PCI buses. Visit each bus only once. */
 static u8 buses[256];

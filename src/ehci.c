@@ -2,7 +2,8 @@
 #include "debug.h"
 
 enum {
-    CMD = 0, STATUS = 4, FRAME_INDEX = 0x0c,
+    CMD = 0, STATUS = 4, INTR = 8, FRAME_INDEX = 0x0c,
+    CONFIGFLAG = 0x40, PORTSC = 0x44, PORT_CHANGE_BITS = 0x2a,
     RUN = 1, HC_RESET = 2, PERIODIC_ENABLE = 0x10, ASYNC_ENABLE = 0x20,
     HALTED = 1 << 12, HOST_ERROR = 1 << 4, ITC_1MS = 8 << 16,
     END = 1, QH_LINK = 2, HEAD = 1 << 15, TD_HALTED = 0x40, TD_ACTIVE = 0x80,
@@ -43,6 +44,17 @@ void ehci_stop(struct host *h)
     h->ready = false;
 }
 
+/* Called only before CPU reset, after all native schedules have been fenced. */
+void ehci_release_ports(struct host *h)
+{
+    wr(h, INTR, 0);
+    for (unsigned p = 0; p < h->ports; p++)
+        wr(h, PORTSC + 4 * p, PORT_CHANGE_BITS);
+    /* Firmware can now enumerate through the USB 1.1 companions. */
+    wr(h, CONFIGFLAG, 0);
+    (void)reg(h, CONFIGFLAG);
+}
+
 static bool init_schedule(struct host *h)
 {
     if (!h->root) {
@@ -78,6 +90,7 @@ bool ehci_init(struct host *h)
 {
     /* h->base holds the operational registers after the first initialization. */
     u32 cap = pci_read(h->pci, 0x10) & ~15u;
+    h->reset_on_reboot = false;
     h->base = cap;
     h->ports = reg(h, 4) & 15;
     unsigned legacy = (reg(h, 8) >> 8) & 255;
@@ -95,16 +108,17 @@ bool ehci_init(struct host *h)
         legacy = (hdr >> 8) & 255;
     }
     h->base = cap + (reg(h, 0) & 255);
+    h->reset_on_reboot = true;
     wr(h, CMD, reg(h, CMD) & ~RUN);
     if (!reg_wait(h, STATUS, HALTED, HALTED, 100))
         return false;
     wr(h, CMD, ITC_1MS | HC_RESET);
     if (!reg_wait(h, CMD, HC_RESET, 0, 100))
         return false;
-    wr(h, 8, 0);
+    wr(h, INTR, 0);
     if (usb11_only) {
-        wr(h, 0x40, 0); /* CONFIGFLAG routes all switchable ports to the companions. */
-        bool released = (reg(h, 0x40) & 1) == 0;
+        wr(h, CONFIGFLAG, 0); /* CONFIGFLAG routes all switchable ports to the companions. */
+        bool released = (reg(h, CONFIGFLAG) & 1) == 0;
         ehci_stop(h);
         return released;
     }
@@ -122,15 +136,15 @@ bool ehci_init(struct host *h)
         ehci_stop(h);
         return false;
     }
-    wr(h, 0x40, 1);
+    wr(h, CONFIGFLAG, 1);
     for (unsigned p = 0; p < h->ports; p++)
-        wr(h, 0x44 + 4 * p, reg(h, 0x44 + 4 * p) | 0x1000);
+        wr(h, PORTSC + 4 * p, reg(h, PORTSC + 4 * p) | 0x1000);
     delay(25);
     return true;
 }
 int ehci_port(struct host *h, unsigned p)
 {
-    unsigned off = 0x44 + 4 * p;
+    unsigned off = PORTSC + 4 * p;
     u32 v = reg(h, off);
     if (!(v & 1) || (v & 0x2000))
         return -1;

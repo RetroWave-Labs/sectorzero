@@ -479,6 +479,25 @@ static void stop_host(struct host *h)
     }
 }
 
+static _Noreturn void reboot_from_usb(void)
+{
+    /* Stop DMA on every owned controller before switching port routing.
+       Handoff may already have stopped a host that the BIOS will need. */
+    for (unsigned i = 0; i < nh; i++)
+        if (hosts[i].ready || hosts[i].reset_on_reboot)
+            stop_host(&hosts[i]);
+    for (unsigned i = 0; i < nh; i++) {
+        struct host *h = &hosts[i];
+        if (!h->reset_on_reboot)
+            continue;
+        if (h->type == EHCI)
+            ehci_release_ports(h);
+        else if (h->type == UHCI)
+            uhci_reset_for_reboot(h);
+    }
+    reboot_to_firmware();
+}
+
 bool usb_finish(int keep_device)
 {
     /* Do not carry a held menu selection into the guest as a repeat. */
@@ -618,13 +637,8 @@ static void accept_keyboard_report(struct device *d, const u8 report[8])
         if (!keys[j] || held(d->held, keys[j]))
             continue;
         u8 usage = keys[j];
-        if ((usage == 0x4c || usage == 0x63) && (report[0] & 0x11) && (report[0] & 0x44)) {
-            /* Stop resident DMA before POST can reuse the schedule memory. */
-            for (unsigned i = 0; i < nh; i++)
-                if (hosts[i].ready)
-                    stop_host(&hosts[i]);
-            reboot_to_firmware();
-        }
+        if ((usage == 0x4c || usage == 0x63) && (report[0] & 0x11) && (report[0] & 0x44))
+            reboot_from_usb();
         u16 key = hid_bios_key(usage, report[0], locks);
         trace_hid_down(usage);
         if (key) {

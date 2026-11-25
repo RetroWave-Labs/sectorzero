@@ -10,6 +10,8 @@ struct host {
     u16 pci;
     u8 type, ports;
     bool ready;
+    /* EHCI/UHCI registers remain ours even if the host was stopped at handoff. */
+    bool reset_on_reboot;
 };
 struct pipe {
     u8 ep, toggle;
@@ -43,6 +45,7 @@ bool reg_wait(struct host *, unsigned off, u32 mask, u32 value, unsigned ms);
 extern u8 usb11_only;
 bool ehci_init(struct host *);
 void ehci_stop(struct host *);
+void ehci_release_ports(struct host *);
 int ehci_port(struct host *, unsigned);
 int ehci_transfer(struct transfer *);
 bool ohci_init(struct host *);
@@ -51,6 +54,7 @@ u16 ohci_connected_ports(struct host *, bool rescan);
 int ohci_port(struct host *, unsigned);
 int ohci_transfer(struct transfer *);
 bool uhci_init(struct host *);
+void uhci_reset_for_reboot(struct host *);
 void uhci_start_keyboard(struct device *, unsigned interval);
 int uhci_keyboard_report(struct device *, u8 report[8]);
 void uhci_forget_keyboards(struct host *);

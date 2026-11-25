@@ -482,6 +482,7 @@ def main():
                     media += [
                         "-device", "ich9-usb-uhci1,masterbus=hc.0,firstport=0",
                         "-device", "usb-kbd,bus=hc.0,port=2,usb_version=1",
+                        "-trace", f"file={tmp}/usb-reboot.trace",
                     ]
                 elif name == "hid-actions-i8042":
                     media += ["-device", "usb-kbd,id=typing_kbd,bus=hc.0,port=2"]
@@ -605,8 +606,17 @@ def main():
                 if network_reboot:
                     launch_from_network_menu(guest)
                     boot_usb_prompt(guest, guest.wait(MENU, 35))
+                    for event in ("cpu_reset", "usb_ehci_opreg_write", "usb_uhci_mmio_writew"):
+                        guest.command("trace-event-set-state", name=event, enable=True)
                     guest.press("ctrl-alt-delete")
                     launch_from_network_menu(guest)
+                    # SeaBIOS can recover even if the loader leaves the ports active.
+                    # Inspect writes before the CPU reset, excluding the new POST.
+                    trace = (tmp / "usb-reboot.trace").read_text()
+                    shutdown, reset, _ = trace.partition("cpu_reset ")
+                    assert reset and re.search(r"\[CONFIGFLAG\] = 0x0+\b", shutdown), shutdown
+                    assert re.search(r"usb_uhci_mmio_writew addr 0x0+, val 0x0*2\b", shutdown), shutdown
+                    assert re.search(r"usb_uhci_mmio_writew addr 0x0*12, val 0x0+\b", shutdown), shutdown
                 menu = guest.wait(MENU, 35)
                 if hid_actions:
                     check_hid_actions(guest)

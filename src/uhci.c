@@ -2,7 +2,8 @@
 #include "debug.h"
 enum {
     TERMINATE = 1, QUEUE_HEAD = 2, DEPTH_FIRST = 4,
-    RUN = 1, CONFIGURED = 0xc0, HALTED = 0x20,
+    RUN = 1, HC_RESET = 2, LEGACY_SUPPORT = 0xc0, LEGACY_CHANGE_BITS = 0x8f00,
+    CONFIGURED = 0xc0, HALTED = 0x20,
     TD_ERRORS = 0x00760000, /* NAK is a retry, not a transfer error. */
     ACTIVE = 1 << 23, SHORT_PACKET = 1 << 29, LENGTH_MASK = 0x7ff,
 };
@@ -73,19 +74,39 @@ void uhci_forget_keyboards(struct host *h)
     }
 }
 
+static bool reset_controller(u16 io)
+{
+    outw(io, HC_RESET);
+    u32 end = deadline(100);
+    while (inw(io) & HC_RESET)
+        if (expired(end))
+            return false;
+    return true;
+}
+
+/* HCRESET leaves some root-port suspend and resume bits intact. */
+void uhci_reset_for_reboot(struct host *h)
+{
+    u16 io = h->base;
+    pci_write16(h->pci, LEGACY_SUPPORT, LEGACY_CHANGE_BITS);
+    reset_controller(io);
+    outw(io + 4, 0);
+    outw(io, 0);
+    for (unsigned p = 0; p < ROOT_PORTS; p++)
+        outw(io + 16 + 2 * p, 0);
+}
+
 bool uhci_init(struct host *h)
 {
     u16 io = h->base;
-    pci_write(h->pci, 0xc0, 0x8f00); /* disable legacy SMI and clear status */
+    pci_write16(h->pci, LEGACY_SUPPORT, LEGACY_CHANGE_BITS);
+    h->reset_on_reboot = true;
     outw(io, 4);
     delay(55);
     outw(io, 0);
     delay(10);
-    outw(io, 2);
-    u32 end = deadline(100);
-    while (inw(io) & 2)
-        if (expired(end))
-            return false;
+    if (!reset_controller(io))
+        return false;
     outw(io + 4, 0);
     outw(io + 2, 0x3f);
     if (schedule_count == COUNT(schedules))
