@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
-MENU = b"X reboot"
+MENU = b"\x1b[?7h"  # terminal wrapping restored after a complete menu update
 SYSMODS = Path("/usr/lib/syslinux/modules/bios")
 CONTROLLERS = {"ehci": "usb-ehci", "ohci": "pci-ohci", "uhci": "piix3-usb-uhci"}
 CASES = [
@@ -29,6 +29,7 @@ CASES = [
     "pxelinux",
     "lpxelinux-reboot",
     "serial-reboot",
+    "serial-menu",
     *CONTROLLERS,
     "usb-names",
     "usb-cd",
@@ -423,6 +424,11 @@ def main():
             if name == "local":
                 media = ["-drive", f"file={disk},format=raw,if=ide"]
                 target = b"BIOS disk"
+            if name == "serial-menu":
+                second = tmp / "second.img"
+                shutil.copyfile(disk, second)
+                media = ["-drive", f"file={disk},format=raw,if=ide",
+                         "-drive", f"file={second},format=raw,if=ide"]
             if name == "chs":
                 legacy = tmp / "chs.img"
                 run(
@@ -618,7 +624,7 @@ def main():
                 entry(start, tmp) + media,
                 tmp,
                 vga=(name.startswith("keyboard-") or syslinux_keyboard
-                     or name in ("disk-trace", "scan-progress", "usb-names")),
+                     or name in ("disk-trace", "scan-progress", "usb-names", "serial-menu")),
                 ps2=name in ("keyboard-bios", "hid-actions-i8042"),
                 reboot=hid_actions or network_reboot or name == "serial-reboot",
             )
@@ -650,6 +656,29 @@ def main():
                             guest.wait(MENU)
                             guest.send(b"r")
                 menu = guest.wait(MENU, 35)
+                if name == "serial-menu":
+                    assert b" > BIOS disk 00000080\r\n   BIOS disk 00000081" in menu
+                    for key, drive, partition in [
+                        (b"\x1b[A", 0x81, False), (b"p", 0x81, True),
+                        (b"\x1bOB", 0x80, False), (b"\x1b[B", 0x81, False),
+                        (b"\x1bOA", 0x80, False), (b"2", 0x81, False),
+                    ]:
+                        guest.send(key)
+                        update = guest.wait(MENU)
+                        row = f" > BIOS disk {drive:08x}".encode()
+                        if partition:
+                            row += b"  partition 1"
+                        assert row in update and b"\x1b8" in update
+                        assert b"\n" not in update and b"Sector Zero" not in update
+                        screen = tmp / "menu.vga"
+                        guest.command("pmemsave", val=0xb8000, size=80 * 25 * 2, filename=str(screen))
+                        chars = screen.read_bytes()[::2]
+                        lines = [chars[i:i + 80].rstrip() for i in range(0, len(chars), 80)]
+                        assert [line for line in lines if b"> BIOS disk" in line] == [row]
+                        assert lines.count(b"Sector Zero") == 1
+                        assert sum(b"  partition" in line for line in lines) == int(partition)
+                    guest.send(b"\r")
+                    guest.wait(success)
                 if name == "usb-names":
                     named = b"USB disk EHCI port 1 (Kingston DataTraveler 3.0)"
                     unnamed = b"USB disk EHCI port 2"

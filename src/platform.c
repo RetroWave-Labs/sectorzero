@@ -22,6 +22,9 @@ void bios(u8 op)
 }
 
 static bool uart, vga;
+static bool menu_visible, drawing_menu;
+static u8 menu_page;
+static u16 menu_cursor, menu_columns, menu_left;
 static u16 previous;
 static u32 elapsed;
 static u16 counter(void)
@@ -155,24 +158,92 @@ void serial(const char *s)
         put_serial(*s++);
     }
 }
+
+/* The line below the menu is the origin for all in-place updates. Keep
+   each menu entry on one physical line even on a narrow terminal. */
+bool console_menu_begin(bool update, unsigned visible_rows)
+{
+    update = update && menu_visible;
+    if (vga) {
+        menu_page = *(volatile u8 *)0x462 & 7;
+        menu_cursor = *(volatile u16 *)(0x450 + 2 * menu_page);
+        menu_columns = *(volatile u16 *)0x44a;
+        menu_left = menu_columns;
+        if ((menu_cursor >> 8) < visible_rows + 1)
+            update = false;
+    }
+    drawing_menu = true;
+    serial("\033[?7l");
+    if (update)
+        serial("\0337");
+    return update;
+}
+
+static void vga_position(u16 cursor)
+{
+    regs.a = 0x0200;
+    regs.b = menu_page << 8;
+    regs.d = cursor;
+    bios(0x10);
+}
+
+void console_menu_row(unsigned above)
+{
+    /* At most one screenful of entries plus the help line. */
+    char move[] = "\033[00A\r\033[K";
+    move[2] = '0' + above / 10;
+    move[3] = '0' + above % 10;
+    serial("\0338");
+    serial(move);
+    if (vga) {
+        vga_position(((menu_cursor >> 8) - above) << 8);
+        regs.a = 0x0920; /* fill this row without moving the BIOS cursor */
+        regs.b = (menu_page << 8) | 7;
+        regs.c = menu_columns;
+        bios(0x10);
+        menu_left = menu_columns;
+    }
+}
+
+void console_menu_end(bool update)
+{
+    if (update) {
+        serial("\0338");
+        if (vga)
+            vga_position(menu_cursor);
+    }
+    serial("\033[?7h");
+    drawing_menu = false;
+    menu_visible = true;
+}
+
 static void console_write(const char *s)
 {
     serial(s);
     if (!vga)
         return;
     while (*s) {
-        if (*s == '\n') {
+        char c = *s++;
+        unsigned attr = drawing_menu ? (menu_page << 8) | 7 : 7;
+        if (c == '\n') {
             regs.a = 0xe0d;
-            regs.b = 7;
+            regs.b = attr;
             bios(0x10);
+            menu_left = menu_columns;
+        } else if (drawing_menu) {
+            /* BIOS teletype wraps as soon as it writes the last column. */
+            if (menu_left <= 1)
+                continue;
+            menu_left--;
         }
-        regs.a = 0xe00 | (u8)*s++;
-        regs.b = 7;
+        regs.a = 0xe00 | (u8)c;
+        regs.b = attr;
         bios(0x10);
     }
 }
 void say(const char *s)
 {
+    menu_visible = false;
 #ifndef SECTORZERO_DEBUG
     if (spinning && *s) {
         if (!scan_message) {

@@ -345,41 +345,67 @@ static const char *boot(unsigned index, int part)
     bios(0xf1);
     return "bootloader handoff returned.";
 }
-static void show(unsigned pos, int part)
+static void show_drive(unsigned i, bool selected, int part)
 {
-    say("\nSector Zero\n");
-    for (unsigned i = 0; i < drive_count; i++) {
-        say(i == pos ? " > " : "   ");
-        const struct drive *d = drives + i;
-        switch (d->kind) {
-        case USB_DISK:
-            say("USB disk");
-            break;
-        case USB_CD:
-            say("USB CD-ROM");
-            break;
-        case RAM_DISK:
-            say("RAM disk");
-            break;
-        case BIOS_DISK:
-            say("BIOS disk");
-            break;
-        default:
-            say("BIOS CD-ROM");
-        }
-        say(" ");
-        if (d->kind == USB_CD || d->kind == USB_DISK)
-            usb_location(d->id);
-        else if (d->kind != RAM_DISK)
-            hex(d->id);
-        if (i == pos && part >= 0) {
-            char name[] = "  partition 1";
-            name[12] += (char)part;
-            say(name);
-        }
-        say("\n");
+    say(selected ? " > " : "   ");
+    const struct drive *d = drives + i;
+    switch (d->kind) {
+    case USB_DISK:
+        say("USB disk");
+        break;
+    case USB_CD:
+        say("USB CD-ROM");
+        break;
+    case RAM_DISK:
+        say("RAM disk");
+        break;
+    case BIOS_DISK:
+        say("BIOS disk");
+        break;
+    default:
+        say("BIOS CD-ROM");
     }
-    say("Up/Down select, Enter boot, P partition, R rescan, X reboot\n");
+    say(" ");
+    if (d->kind == USB_CD || d->kind == USB_DISK)
+        usb_location(d->id);
+    else if (d->kind != RAM_DISK)
+        hex(d->id);
+    if (selected && part >= 0) {
+        char name[] = "  partition 1";
+        name[12] += (char)part;
+        say(name);
+    }
+}
+
+/* Leave room for the heading, help and cursor on an 80x24 terminal. */
+enum { MENU_ROWS = 20 };
+
+static unsigned first_menu_drive(unsigned pos, unsigned rows)
+{
+    unsigned first = (pos / MENU_ROWS) * MENU_ROWS;
+    return first + rows <= drive_count ? first : drive_count - rows;
+}
+
+static void show(unsigned pos, int part, unsigned previous)
+{
+    unsigned rows = drive_count < MENU_ROWS ? drive_count : MENU_ROWS;
+    unsigned first = first_menu_drive(pos, rows);
+    bool update = console_menu_begin(previous < drive_count, rows);
+    if (!update)
+        say("\nSector Zero\n");
+    bool same_page = update && first_menu_drive(previous, rows) == first;
+    for (unsigned i = first; i < first + rows; i++) {
+        if (same_page && i != previous && i != pos)
+            continue;
+        if (update)
+            console_menu_row(first + rows - i + 1);
+        show_drive(i, i == pos, part);
+        if (!update)
+            say("\n");
+    }
+    if (!update)
+        say("Up/Down select, Enter boot, P partition, R rescan, X reboot\n");
+    console_menu_end(update);
 }
 void menu(void)
 {
@@ -405,8 +431,9 @@ void menu(void)
     scan_progress_end();
     unsigned pos = 0;
     int part = -1;
-    show(pos, part);
+    show(pos, part, drive_count);
     for (;;) {
+        unsigned previous = pos;
         int c = get_key();
         bool late = !c && usb_late_attach();
         if (!c && !late)
@@ -421,6 +448,7 @@ void menu(void)
                 usb_scan(!late);
                 scan_progress_end();
             }
+            previous = drive_count;
             if (!late) {
                 pos = 0;
                 part = -1;
@@ -440,11 +468,12 @@ void menu(void)
             part = part == 3 ? -1 : part + 1;
         else if (c == '\r' || c == '\n') {
             const char *reason = boot(pos, part);
+            previous = drive_count;
             say("Boot failed: ");
             say(reason);
             say("\n");
         } else
             continue;
-        show(pos, part);
+        show(pos, part, previous);
     }
 }
