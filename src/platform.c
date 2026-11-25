@@ -224,8 +224,6 @@ static int menu_key(u16 key)
         return KEY_UP;
     if (scan == 80)
         return KEY_DOWN;
-    if (ascii == 27)
-        return KEY_ESC;
     return ascii == 0xe0 ? 0 : ascii;
 }
 
@@ -265,10 +263,8 @@ int get_key(void)
         }
         return c;
     }
-    if (state && expired(end)) {
+    if (state && expired(end))
         state = 0;
-        return KEY_ESC;
-    }
     int key = menu_key(usb_bios_key(true));
     if (key) {
         trace_menu_keyboard(true);

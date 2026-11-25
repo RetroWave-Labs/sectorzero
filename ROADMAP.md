@@ -4,7 +4,7 @@
 
 Use one freestanding 32-bit x86 C core with small 16-bit assembly entry points and BIOS call wrappers. Start with the existing PXELINUX workflow. On a PC with VGA, offer a text menu and BIOS keyboard input. On a headless PC, bring up COM1 at 115200 8N1 early enough to show startup diagnostics and accept input. The serial path must work with VGA and the i8042 absent.
 
-Support arrow keys and Enter for selection, and Escape to go back. Use the PIT for bounded driver waits so timing works on machines with an unreliable TSC. The first QEMU test boots over PXE and selects a local BIOS disk through the serial menu.
+Support arrow keys for selection, Enter to boot, and P to cycle partitions. Use the PIT for bounded driver waits so timing works on machines with an unreliable TSC. The first QEMU test boots over PXE and selects a local BIOS disk through the serial menu.
 
 ## 2. Prove the handoff before adding USB
 

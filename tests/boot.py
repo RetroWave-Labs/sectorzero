@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
-MENU = b"Esc back"
+MENU = b"X reboot"
 SYSMODS = Path("/usr/lib/syslinux/modules/bios")
 CONTROLLERS = {"ehci": "usb-ehci", "ohci": "pci-ohci", "uhci": "piix3-usb-uhci"}
 CASES = [
@@ -621,7 +621,6 @@ def main():
                 menu = guest.wait(MENU, 35)
                 if name == "serial-reboot":
                     for key in (b"x", b"X"):
-                        assert b"X reboot" in menu
                         assert b"disk " not in menu
                         guest.send(key)
                         guest.wait(b"Rebooting...")
@@ -864,8 +863,18 @@ def main():
                     guest.wait(success)
                 if target:
                     if name == "partition":
-                        guest.send(b"2p")
-                        guest.wait(b"partition 1")
+                        guest.send(b"2")
+                        guest.wait(MENU)
+                        for part in (1, 2, 3, 4, 0, 1):
+                            guest.send(b"p")
+                            row = guest.wait(MENU).split(b"Up/Down select")[0]
+                            if part:
+                                assert f"partition {part}".encode() in row
+                            else:
+                                assert b"partition" not in row
+                            if part == 2:
+                                guest.send(b"\x1b")
+                                time.sleep(0.12)
                         guest.send(b"\r")
                     else:
                         select_drive(guest, menu, target)

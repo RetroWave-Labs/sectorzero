@@ -88,7 +88,7 @@ void usb_shutdown(void);
 bool usb_finish(int keep_device);
 void usb_location(unsigned id);
 u16 usb_bios_key(bool consume);
-enum { KEY_UP = 0x100, KEY_DOWN, KEY_ESC };
+enum { KEY_UP = 0x100, KEY_DOWN };
 enum { BIOS_DISK, USB_DISK, USB_CD, BIOS_CD, RAM_DISK };
 extern u32 ram_start, ram_bytes;
 struct drive {

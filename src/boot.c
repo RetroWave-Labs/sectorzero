@@ -379,7 +379,7 @@ static void show(unsigned pos, int part)
         }
         say("\n");
     }
-    say("Up/Down select, Enter boot, P partition, R rescan, X reboot, Esc back\n");
+    say("Up/Down select, Enter boot, P partition, R rescan, X reboot\n");
 }
 void menu(void)
 {
@@ -417,9 +417,7 @@ void menu(void)
                 usb_scan();
             pos = 0;
             part = -1;
-        } else if (c == KEY_ESC)
-            part = -1;
-        else if (!drive_count)
+        } else if (!drive_count)
             continue;
         else if (c == KEY_UP) {
             pos = (pos + drive_count - 1) % drive_count;
