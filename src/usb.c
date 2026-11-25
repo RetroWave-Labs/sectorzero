@@ -393,13 +393,14 @@ bool usb_finish(int keep_device)
         if (!h->ready || keyboard_host[i] || (keep_device >= 0 && devices[keep_device].h == h))
             continue;
         if (h->type == EHCI) {
-            wr(h, 0, 0);
-            reg_wait(h, 4, 1 << 12, 1 << 12, 100);
-        } else if (h->type == OHCI) {
+            ehci_stop(h);
+            continue;
+        }
+        if (h->type == OHCI) {
             ohci_stop(h);
             continue;
-        } else
-            outw(h->base, 0);
+        }
+        outw(h->base, 0);
         pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffff) & ~4u);
     }
     return have_keyboard;

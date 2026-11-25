@@ -43,6 +43,7 @@ bool hc_init(struct host *);
 int hc_port(struct host *, unsigned);
 int hc_transfer(struct transfer *);
 bool ehci_init(struct host *);
+void ehci_stop(struct host *);
 int ehci_port(struct host *, unsigned);
 int ehci_transfer(struct transfer *);
 bool ohci_init(struct host *);

@@ -45,6 +45,7 @@ CASES = [
     "disk-trace",
     "companion",
     "read-retry",
+    "ehci-halt",
 ]
 
 
@@ -341,6 +342,10 @@ def main():
             if name in CONTROLLERS:
                 media = usb_args(name, disk)
                 target = b"USB disk"
+            if name == "ehci-halt":
+                media = usb_args("ehci", disk)
+                media[1] += ",addr=08.0"
+                media += ["-qtest", f"unix:{tmp}/qtest,server=on,wait=off", "-qtest-log", "/dev/null"]
             if name == "ohci-queue-recovery":
                 media = [
                     *usb_args("ohci", disk),
@@ -554,6 +559,28 @@ def main():
                     select_drive(guest, menu, b"USB disk")
                     guest.wait(b"Boot failed")
                     guest.wait(MENU)
+                if name == "ehci-halt":
+                    with socket.socket(socket.AF_UNIX) as qtest:
+                        qtest.settimeout(5)
+                        qtest.connect(str(tmp / "qtest"))
+                        with qtest.makefile("rwb", buffering=0) as stream:
+                            def command(line):
+                                stream.write((line + "\n").encode())
+                                reply = stream.readline().split()
+                                assert reply and reply[0] == b"OK", reply
+                                return int(reply[1], 0) if len(reply) == 2 else None
+
+                            command("outl 0xcf8 0x80004010")  # BAR0 at 00:08.0
+                            cap = command("inl 0xcfc") & ~15
+                            op = cap + (command(f"readl {cap:#x}") & 255)
+                            cmd = command(f"readl {op:#x}")
+                            assert (cmd >> 16) & 255 == 8
+                            assert cmd & 1
+                            command(f"writel {op:#x} {cmd & ~1:#x}")
+                            select_drive(guest, menu, b"USB disk")
+                            guest.wait(b"Boot failed", 5)
+                            command("outl 0xcf8 0x80004004")
+                            assert command("inw 0xcfc") & 4 == 0
                 if name.startswith("keyboard-") or name == "companion":
                     assert b"USB disk" in menu
                     guest.command(

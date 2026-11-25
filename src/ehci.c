@@ -1,5 +1,12 @@
 #include "usb.h"
 #include "disktrace.h"
+
+enum {
+    CMD = 0, STATUS = 4, FRAME_INDEX = 0x0c,
+    RUN = 1, HC_RESET = 2, PERIODIC_ENABLE = 0x10, ASYNC_ENABLE = 0x20,
+    HALTED = 1 << 12, ITC_1MS = 8 << 16,
+};
+
 struct qtd {
     volatile u32 next, alt, token, page[5];
 } ALIGN(32);
@@ -9,6 +16,16 @@ struct qhead {
 static struct qhead qh;
 static struct qtd td;
 static u32 frames[1024] ALIGN(4096);
+
+void ehci_stop(struct host *h)
+{
+    wr(h, CMD, reg(h, CMD) & ~RUN);
+    reg_wait(h, STATUS, HALTED, HALTED, 100);
+    /* Fence DMA even if the controller fails to acknowledge the halt. */
+    pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffffu) & ~4u);
+    (void)pci_read(h->pci, 4);
+    h->ready = false;
+}
 
 bool ehci_init(struct host *h)
 {
@@ -29,16 +46,18 @@ bool ehci_init(struct host *h)
         legacy = (hdr >> 8) & 255;
     }
     h->base = cap + (reg(h, 0) & 255);
-    wr(h, 0, 0);
-    if (!reg_wait(h, 4, 1 << 12, 1 << 12, 100))
+    wr(h, CMD, reg(h, CMD) & ~RUN);
+    if (!reg_wait(h, STATUS, HALTED, HALTED, 100))
         return false;
-    wr(h, 0, 2);
-    if (!reg_wait(h, 0, 2, 0, 100))
+    wr(h, CMD, ITC_1MS | HC_RESET);
+    if (!reg_wait(h, CMD, HC_RESET, 0, 100))
         return false;
     wr(h, 8, 0);
     if (*(volatile u32 *)(cap + 8) & 1)
         wr(h, 0x10, 0);
-    wr(h, 0, 1);
+    wr(h, STATUS, 0x3f); /* clear inherited write-one-to-clear events */
+    /* An interrupt threshold of zero is reserved, even with USBINTR masked. */
+    wr(h, CMD, ITC_1MS | RUN);
     wr(h, 0x40, 1);
     for (unsigned p = 0; p < h->ports; p++)
         wr(h, 0x44 + 4 * p, reg(h, 0x44 + 4 * p) | 0x1000);
@@ -67,7 +86,8 @@ int ehci_port(struct host *h, unsigned p)
 int ehci_transfer(struct transfer *t)
 {
     struct host *h = t->d->h;
-    unsigned sched = t->periodic ? 0x10 : 0x20;
+    unsigned sched = t->periodic ? PERIODIC_ENABLE : ASYNC_ENABLE;
+    unsigned active = sched << 10;
     memset(&qh, 0, sizeof qh);
     memset(&td, 0, sizeof td);
     td.next = td.alt = 1;
@@ -89,23 +109,32 @@ int ehci_transfer(struct transfer *t)
     } else
         wr(h, 0x18, phys(&qh));
     barrier();
-    wr(h, 0, reg(h, 0) | sched);
-    trace_ehci("WAIT", t, td.token, false);
+#ifdef DISK_TRACE
+    u16 first_frame = reg(h, FRAME_INDEX);
+#endif
+    wr(h, CMD, reg(h, CMD) | sched);
+    trace_ehci("START", t, td.token, false, first_frame, qh.token);
+    /* EHCI 4.8 requires matching enable/status before changing enable again. */
+    if (!reg_wait(h, STATUS, active, active, 100)) {
+        trace_ehci("START", t, td.token, true, first_frame, qh.token);
+        ehci_stop(h);
+        return -1;
+    }
+    trace_ehci("WAIT", t, td.token, false, first_frame, qh.token);
     u32 end = deadline(t->periodic ? 12 : 1000);
     while ((td.token & 0x80) && !expired(end)) {
     }
-    trace_ehci("STOP", t, td.token, (td.token & 0xfc) != 0);
-    wr(h, 0, reg(h, 0) & ~sched);
-    if (!reg_wait(h, 4, sched << 10, 0, 100)) {
-        trace_ehci("STUCK", t, td.token, true);
-        wr(h, 0, 0);
-        h->ready = false;
+    trace_ehci("STOP", t, td.token, (td.token & 0xfc) != 0, first_frame, qh.token);
+    wr(h, CMD, reg(h, CMD) & ~sched);
+    if (!reg_wait(h, STATUS, active, 0, 100)) {
+        trace_ehci("STUCK", t, td.token, true, first_frame, qh.token);
+        ehci_stop(h);
         return -1;
     }
     if (td.token & 0xfc) {
-        trace_ehci("ERROR", t, td.token, true);
+        trace_ehci("ERROR", t, td.token, true, first_frame, qh.token);
         return -1;
     }
-    trace_ehci("DONE", t, td.token, false);
+    trace_ehci("DONE", t, td.token, false, first_frame, qh.token);
     return t->len - ((td.token >> 16) & 0x7fff);
 }

@@ -9,6 +9,9 @@ static unsigned reads;
 static bool reading;
 static u16 first_error[COLS];
 static unsigned read_width, error_width;
+static bool have_registers;
+static u32 command, overlay;
+static u16 frame_before, frame_after;
 
 static void row(unsigned index)
 {
@@ -35,18 +38,35 @@ static void state(const char *s)
         *cell++ = 0x1f20;
 }
 
+static void show_registers(void)
+{
+    row(3);
+    text("SZREG CMD=");
+    number(command, 8);
+    text(" FR=");
+    number(frame_before, 4);
+    text(">");
+    number(frame_after, 4);
+    text(" QH=");
+    number(overlay, 8);
+    while (cell < page + 4 * COLS)
+        *cell++ = 0x1f20;
+}
+
 void trace_read(u8 fn, u64 lba, unsigned count, u32 dest)
 {
     u8 mode = *(volatile u8 *)0x449;
     u16 offset = *(volatile u16 *)0x44e;
     if ((mode != 2 && mode != 3 && mode != 7) || *(volatile u16 *)0x44a != COLS ||
-        offset > 0x8000 - 3 * COLS * 2)
+        offset > 0x8000 - 4 * COLS * 2)
         return;
     page = (volatile u16 *)((mode == 7 ? 0xb0000u : 0xb8000u) + offset);
     reading = true;
     /* The loader may have scrolled the text page since the previous read. */
     for (unsigned i = 0; i < error_width; i++)
         page[2 * COLS + i] = first_error[i];
+    if (have_registers)
+        show_registers();
     row(0);
     text("SZ13 ");
     state("READ");
@@ -103,12 +123,21 @@ static void transfer_line(unsigned index, const char *phase, u8 ep, u32 bytes, u
     number(status, 8);
 }
 
-void trace_ehci(const char *phase, const struct transfer *t, u32 token, bool failed)
+void trace_ehci(const char *phase, const struct transfer *t, u32 token, bool failed,
+                u16 first_frame, u32 overlay_token)
 {
     if (!reading || t->periodic)
         return;
     u8 ep = t->p->ep | (t->token == IN ? 0x80 : 0);
     u32 status = reg(t->d->h, 4);
+    if (failed && !error_width) {
+        command = reg(t->d->h, 0);
+        frame_before = first_frame;
+        frame_after = reg(t->d->h, 0x0c);
+        overlay = overlay_token;
+        have_registers = true;
+        show_registers();
+    }
     transfer_line(1, phase, ep, t->len, token, status);
     if (failed && !error_width) {
         transfer_line(2, phase, ep, t->len, token, status);
