@@ -9,21 +9,34 @@ enum {
 struct utd {
     volatile u32 link, status, token, buf;
 } ALIGN(16);
-static struct {
+struct qhead {
     volatile u32 next, element;
-} ALIGN(16) queue;
-static struct utd desc[128];
-static u32 frames[1024] ALIGN(4096);
-static u32 idle_frames[1024] ALIGN(4096);
-static bool lists_ready;
+} ALIGN(16);
 
-/* The shared idle list has no DMA write targets. Only the controller doing
-   the current synchronous transfer may use the list containing the queue. */
-static void start_list(u16 io, const u32 *list)
+enum { ROOT_PORTS = 2 };
+struct key_queue {
+    struct qhead qh;
+    struct utd td[UHCI_KEY_REPORTS];
+    u8 reports[UHCI_KEY_REPORTS][8];
+    unsigned head;
+    u32 armed;
+};
+struct schedule {
+    struct qhead every_frame, work;
+    struct key_queue keys[ROOT_PORTS];
+    u32 *frames;
+};
+static struct schedule schedules[MAX_USB_HOSTS];
+static u32 frame_lists[MAX_USB_HOSTS][1024] ALIGN(4096);
+static unsigned schedule_count;
+/* Only one synchronous request runs at a time. Idle controllers have an
+   empty work QH, and each keyboard always uses its own descriptors. */
+static struct utd desc[128];
+
+static void run(struct host *h)
 {
     barrier();
-    outl(io + 8, phys(list));
-    outw(io, CONFIGURED | RUN);
+    outw(h->base, CONFIGURED | RUN);
 }
 
 static bool halt(struct host *h)
@@ -42,6 +55,24 @@ static bool halt(struct host *h)
     return true;
 }
 
+/* Rebuild links only with DMA stopped. */
+static void empty_schedule(struct schedule *s)
+{
+    s->work.element = s->work.next = TERMINATE;
+    s->every_frame.next = phys(&s->work) | QUEUE_HEAD;
+    s->every_frame.element = TERMINATE;
+    for (unsigned i = 0; i < COUNT(frame_lists[0]); i++)
+        s->frames[i] = phys(&s->every_frame) | QUEUE_HEAD;
+}
+
+void uhci_forget_keyboards(struct host *h)
+{
+    if (halt(h)) {
+        empty_schedule((void *)h->root);
+        run(h);
+    }
+}
+
 bool uhci_init(struct host *h)
 {
     u16 io = h->base;
@@ -57,16 +88,16 @@ bool uhci_init(struct host *h)
             return false;
     outw(io + 4, 0);
     outw(io + 2, 0x3f);
-    if (!lists_ready) {
-        for (unsigned i = 0; i < COUNT(frames); i++) {
-            frames[i] = phys(&queue) | QUEUE_HEAD;
-            idle_frames[i] = TERMINATE;
-        }
-        lists_ready = true;
-    }
+    if (schedule_count == COUNT(schedules))
+        return false;
+    struct schedule *s = &schedules[schedule_count];
+    s->frames = frame_lists[schedule_count++];
+    h->root = phys(s);
+    empty_schedule(s);
     outw(io + 6, 0);
-    start_list(io, idle_frames);
-    h->ports = 2;
+    outl(io + 8, phys(s->frames));
+    run(h);
+    h->ports = ROOT_PORTS;
     return true;
 }
 int uhci_port(struct host *h, unsigned p)
@@ -83,6 +114,66 @@ int uhci_port(struct host *h, unsigned p)
     u16 v = inw(port);
     return (v & 5) == 5 ? ((v & 0x100) ? LOW : FULL) : -1;
 }
+/* Low/full-speed interrupt endpoints give bInterval in milliseconds.
+   Use a power-of-two frame period no greater than that interval. */
+void uhci_start_keyboard(struct device *d, unsigned interval)
+{
+    struct schedule *s = (void *)d->h->root;
+    struct key_queue *k = &s->keys[d->port];
+    unsigned period = 1;
+    while (period * 2 <= interval)
+        period *= 2;
+    k->head = 0;
+    k->armed = (3u << 27) | ACTIVE | LENGTH_MASK | (d->speed == LOW ? 1u << 26 : 0);
+    for (unsigned i = 0; i < UHCI_KEY_REPORTS; i++) {
+        struct utd *td = &k->td[i];
+        td->link = phys(&k->td[(i + 1) % UHCI_KEY_REPORTS]); /* breadth first: one per frame */
+        td->buf = phys(k->reports[i]);
+        td->token = (7u << 21) | ((i & 1) << 19) | (d->key.ep << 15) | (d->addr << 8) | 0x69;
+        td->status = k->armed;
+    }
+    k->qh.element = phys(k->td);
+    u32 link = phys(&k->qh) | QUEUE_HEAD;
+    if (period == 1) {
+        k->qh.next = s->every_frame.next;
+        barrier();
+        s->every_frame.next = link;
+    } else {
+        /* Each period occupies a distinct phase. Equal periods share a chain. */
+        unsigned phase = period / 2;
+        k->qh.next = s->frames[phase];
+        barrier();
+        for (unsigned i = phase; i < COUNT(frame_lists[0]); i += period)
+            s->frames[i] = link;
+    }
+}
+
+int uhci_keyboard_report(struct device *d, u8 report[8])
+{
+    if (!d->h->ready)
+        return -1;
+    struct schedule *s = (void *)d->h->root;
+    struct key_queue *k = &s->keys[d->port];
+    struct utd *td = &k->td[k->head];
+    u32 status = td->status;
+    if (status & ACTIVE)
+        return -1;
+    barrier();
+    if (status & TD_ERRORS) {
+        /* An errored TD remains at the QH element. Retry its original toggle. */
+        trace_hid_result(false, status & TD_ERRORS);
+        td->status = k->armed;
+        return -1;
+    }
+    unsigned size = (status + 1) & LENGTH_MASK;
+    if (size <= sizeof k->reports[0])
+        memcpy(report, k->reports[k->head], size);
+    k->head = (k->head + 1) % UHCI_KEY_REPORTS;
+    barrier();
+    td->status = k->armed;
+    return size <= sizeof k->reports[0] ? (int)size : -1;
+}
+
 int uhci_transfer(struct transfer *t)
 {
     struct host *h = t->d->h;
@@ -103,12 +194,11 @@ int uhci_transfer(struct transfer *t)
         bytes += len;
     }
     /* A NAK leaves element on this TD, so later data toggles cannot overtake it. */
-    queue.next = TERMINATE;
-    queue.element = phys(desc);
-    u16 io = h->base;
+    struct schedule *s = (void *)h->root;
     if (!halt(h))
         return -1;
-    start_list(io, frames);
+    s->work.element = phys(desc);
+    run(h);
     u32 end = deadline(t->periodic ? 12 : 1000);
     int result = 0;
     bool stopped = false;
@@ -140,6 +230,7 @@ int uhci_transfer(struct transfer *t)
     if (t->periodic && packets == 1 && (stopped || result < 0))
         trace_hid_result(stopped && result == (int)t->len, desc[0].status & TD_ERRORS);
 #endif
-    start_list(io, idle_frames); /* Keep sending SOFs while waiting at either boot menu. */
+    s->work.element = TERMINATE;
+    run(h);
     return result;
 }

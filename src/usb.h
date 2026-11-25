@@ -2,6 +2,7 @@
 #include "core.h"
 enum { UHCI = 0, OHCI = 0x10, EHCI = 0x20 };
 #define PCI_ID_ZFMICRO_USB 0xa0f80e11u
+enum { MAX_USB_HOSTS = 8, UHCI_KEY_REPORTS = 8 };
 enum { OUT, IN, SETUP };
 enum { LOW, FULL, HIGH };
 struct host {
@@ -19,7 +20,7 @@ struct device {
     u8 addr, speed, port;
     struct pipe ctrl, in, out, key;
     u8 iface, key_iface;
-    bool storage, keyboard, atapi;
+    bool storage, keyboard, atapi, buffered_keyboard;
     u8 held[6], modifiers;
 };
 u16 hid_bios_key(u8 usage, u8 modifiers, u8 locks);
@@ -50,6 +51,9 @@ u16 ohci_connected_ports(struct host *, bool rescan);
 int ohci_port(struct host *, unsigned);
 int ohci_transfer(struct transfer *);
 bool uhci_init(struct host *);
+void uhci_start_keyboard(struct device *, unsigned interval);
+int uhci_keyboard_report(struct device *, u8 report[8]);
+void uhci_forget_keyboards(struct host *);
 int uhci_port(struct host *, unsigned);
 int uhci_transfer(struct transfer *);
 void visit_pci(void (*)(u16, u32));

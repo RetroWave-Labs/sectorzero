@@ -46,6 +46,7 @@ CASES = [
     "syslinux-keyboard-trace",
     "syslinux-uhci-keyboard",
     "local-int16",
+    "uhci-buffered-int16",
     "resident",
     "disk-trace",
     "companion",
@@ -404,15 +405,17 @@ def main():
                     "-device", f"{keyhc},id=keyhc",
                     "-device", f"usb-kbd,bus=keyhc.0,port={port},usb_version=1",
                 ]
-            if name == "local-int16":
+            if name in ("local-int16", "uhci-buffered-int16"):
+                buffered = name == "uhci-buffered-int16"
                 probe = tmp / "int16.img"
-                run("nasm", "-f", "bin", ROOT / "tests/int16.asm", "-o", probe)
+                flags = ["-DBUFFERED"] if buffered else []
+                run("nasm", *flags, "-f", "bin", ROOT / "tests/int16.asm", "-o", probe)
                 with probe.open("ab") as f:
                     f.truncate(2 << 20)
                 media = [
                     "-drive", f"file={probe},format=raw,if=ide",
-                    "-device", "pci-ohci,id=keyhc",
-                    "-device", "usb-kbd,bus=keyhc.0,usb_version=1",
+                    "-device", ("piix3-usb-uhci" if buffered else "pci-ohci") + ",id=keyhc",
+                    "-device", "usb-kbd,id=probe_kbd,bus=keyhc.0,port=2,usb_version=1",
                 ]
             if name == "ram":
                 media = ["-initrd", str(syslinux_disk(tmp))]
@@ -548,8 +551,21 @@ def main():
                         guest.wait(char.encode(), 3)
                     guest.press("ret")
                     guest.wait(b"ISOLINUX PAYLOAD OK")
-                if name == "local-int16":
+                if name in ("local-int16", "uhci-buffered-int16"):
+                    if buffered:
+                        guest.send(b"r")
+                        menu = guest.wait(MENU)
                     select_drive(guest, menu, b"BIOS disk")
+                    if buffered:
+                        guest.wait(b"INT16 PAUSED")
+                        for char in "vvkv":
+                            guest.press(char)
+                        # The emulated keyboard also buffers input. Unplug it before
+                        # resuming so only reports already in guest RAM can be read.
+                        guest.command("device_del", id="probe_kbd")
+                        guest.send(b"g")
+                        guest.wait(b"INT16 OK")
+                if name == "local-int16":
                     for down, marker in [(True, b"INT16 CTRL"), (False, b"INT16 RELEASE")]:
                         guest.wait(marker)
                         event = {"key": {"type": "qcode", "data": "ctrl_r"}, "down": down}

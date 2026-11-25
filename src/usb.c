@@ -1,13 +1,13 @@
 #include "usb.h"
 #include "debug.h"
 
-static struct host hosts[8];
+static struct host hosts[MAX_USB_HOSTS];
 static struct device devices[24];
 static unsigned nh, nd;
 static u8 next_address = 1;
 static u16 queued[16];
 static unsigned queue_head, queued_count;
-static bool scanned;
+static bool scanned, buffered_keyboards;
 #ifdef SECTORZERO_DEBUG
 bool trace_usb_scan;  /* BIOS console calls are safe during the menu scan. */
 #endif
@@ -277,7 +277,7 @@ static bool enumerate(struct device *d)
     if (size < 9 || size > sizeof config ||
         control(d, 0x80, 6, 0x200, 0, config, size) != (int)size)
         return false;
-    u8 cfg = config[5], role = 0;
+    u8 cfg = config[5], role = 0, key_interval = 0;
     for (unsigned i = 0; i + 2 <= size;) {
         u8 *p = config + i;
         if (p[0] < 2 || i + p[0] > size)
@@ -306,8 +306,10 @@ static bool enumerate(struct device *d)
                 else
                     d->out = ep;
             }
-            if (role == 2 && (p[2] & 128) && (p[3] & 3) == 3)
+            if (role == 2 && (p[2] & 128) && (p[3] & 3) == 3) {
                 d->key = ep;
+                key_interval = p[6];
+            }
         }
         i += p[0];
     }
@@ -317,6 +319,10 @@ static bool enumerate(struct device *d)
     if (d->key.packet && control(d, 0x21, 11, 0, d->key_iface, 0, 0) >= 0) {
         d->keyboard = true;
         control(d, 0x21, 10, 0, d->key_iface, 0, 0);
+        if (d->h->type == UHCI && d->key.packet >= 8 && key_interval) {
+            uhci_start_keyboard(d, key_interval);
+            d->buffered_keyboard = buffered_keyboards = true;
+        }
     }
     return true;
 }
@@ -328,6 +334,11 @@ static void forget_devices(void)
         struct host *h = hosts + i;
         if (!h->ready)
             continue;
+        if (h->type == UHCI && buffered_keyboards) {
+            uhci_forget_keyboards(h);
+            if (!h->ready)
+                continue;
+        }
         for (unsigned p = 0; p < h->ports; p++) {
             if (h->type == EHCI) {
                 unsigned off = 0x44 + 4 * p;
@@ -346,6 +357,7 @@ static void forget_devices(void)
             drives[keep++] = drives[i];
     drive_count = keep;
     nd = 0;
+    buffered_keyboards = false;
     next_address = 1;
     queue_head = queued_count = 0;
 }
@@ -494,43 +506,55 @@ static bool held(const u8 *keys, u8 code)
     return false;
 }
 
+static void accept_keyboard_report(struct device *d, const u8 report[8])
+{
+    d->modifiers = report[0];
+    const u8 *keys = report + 2;
+    if (held(keys, 1) || held(keys, 2) || held(keys, 3))
+        return; /* HID rollover or device error. Wait for a valid report. */
+    if (held(keys, 0x39) && !held(d->held, 0x39))
+        locks ^= 0x40; /* Caps Lock */
+    if (held(keys, 0x53) && !held(d->held, 0x53))
+        locks ^= 0x20; /* Num Lock */
+    for (unsigned j = 0; j < COUNT(d->held); j++) {
+        if (!keys[j] || held(d->held, keys[j]))
+            continue;
+        u16 key = hid_bios_key(keys[j], report[0], locks);
+        trace_hid_down(keys[j], key);
+        if (key) {
+            queued[(queue_head + queued_count) % COUNT(queued)] = key;
+            queued_count++;
+        }
+    }
+    memcpy(d->held, keys, sizeof d->held);
+}
+
 static void poll_keyboards(void)
 {
     static u32 next_poll;
-    if (!expired(next_poll))
+    bool due = expired(next_poll);
+    if (!due && !buffered_keyboards)
         return;
-    next_poll = deadline(15);
+    if (due)
+        next_poll = deadline(15);
     for (unsigned i = 0; i < nd; i++) {
         struct device *d = &devices[i];
-        /* Read a report only when all six new keys would fit. */
-        if (COUNT(queued) - queued_count < COUNT(d->held))
-            break;
-        if (!d->keyboard)
+        if (!d->keyboard || (!due && !d->buffered_keyboard))
             continue;
-        u8 report[8];
-        int size = transfer(d, &d->key, IN, report, sizeof report, true);
-        trace_hid_poll(d, report, size);
-        if (size != sizeof report)
-            continue;
-        d->modifiers = report[0];
-        const u8 *keys = report + 2;
-        if (held(keys, 1) || held(keys, 2) || held(keys, 3))
-            continue; /* HID rollover or device error. Wait for a valid report. */
-        if (held(keys, 0x39) && !held(d->held, 0x39))
-            locks ^= 0x40; /* Caps Lock */
-        if (held(keys, 0x53) && !held(d->held, 0x53))
-            locks ^= 0x20; /* Num Lock */
-        for (unsigned j = 0; j < COUNT(d->held); j++) {
-            if (!keys[j] || held(d->held, keys[j]))
-                continue;
-            u16 key = hid_bios_key(keys[j], report[0], locks);
-            trace_hid_down(keys[j], key);
-            if (key) {
-                queued[(queue_head + queued_count) % COUNT(queued)] = key;
-                queued_count++;
-            }
+        unsigned limit = d->buffered_keyboard ? UHCI_KEY_REPORTS : 1;
+        for (unsigned j = 0; j < limit; j++) {
+            /* A single report can introduce up to six new keys. */
+            if (COUNT(queued) - queued_count < COUNT(d->held))
+                break;
+            u8 report[8];
+            int size = d->buffered_keyboard ? uhci_keyboard_report(d, report)
+                                            : transfer(d, &d->key, IN, report, sizeof report, true);
+            if (due || size >= 0)
+                trace_hid_poll(d, report, size);
+            if (size != sizeof report)
+                break;
+            accept_keyboard_report(d, report);
         }
-        memcpy(d->held, keys, sizeof d->held);
     }
     u8 mods = 0;
     for (unsigned i = 0; i < nd; i++)

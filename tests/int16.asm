@@ -4,6 +4,35 @@ org 0x7c00
     xor ax,ax
     mov ds,ax
     cld
+%ifdef BUFFERED
+    ; Wait for the host to type on USB without calling any BIOS service.
+    mov si,paused
+    call print
+    mov dx,0x3fd
+.serial:
+    in al,dx
+    test al,1
+    jz .serial
+    mov dx,0x3f8
+    in al,dx
+    mov si,expected
+.drain:
+    mov ah,0x11
+    int 0x16
+    jz fail                    ; all four taps must already be available
+    mov ah,0x10
+    int 0x16
+    cmp al,[si]
+    jne fail
+    inc si
+    cmp byte [si],0
+    jne .drain
+    mov ah,0x11
+    int 0x16
+    jnz fail
+    mov si,success
+    jmp done
+%endif
     mov ah,0x11
     int 0x16
     jnz fail
@@ -90,6 +119,10 @@ print:
     jmp print
 .end:
     ret
+%ifdef BUFFERED
+paused: db "INT16 PAUSED",13,10,0
+expected: db "vvkv",0
+%endif
 arrow: db "INT16 ARROW",13,10,0
 ctrl: db "INT16 CTRL",13,10,0
 release: db "INT16 RELEASE",13,10,0
