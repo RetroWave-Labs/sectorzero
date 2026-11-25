@@ -1,4 +1,5 @@
 #include "usb.h"
+#include "debug.h"
 enum {
     TERMINATE = 1, QUEUE_HEAD = 2, DEPTH_FIRST = 4,
     RUN = 1, CONFIGURED = 0xc0, HALTED = 0x20,
@@ -125,6 +126,14 @@ int uhci_transfer(struct transfer *t)
     }
     if (!halt(h))
         return -1;
+#ifdef SECTORZERO_DEBUG
+    if (t->periodic && result < 0 && packets == 1) {
+        u32 final = desc[0].status;
+        u32 errors = final & 0x00760000; /* Exclude Active and NAK. */
+        trace_hid_failure(!(final & ACTIVE) && !errors &&
+                          ((final + 1) & LENGTH_MASK) == t->len, errors);
+    }
+#endif
     start_list(io, idle_frames); /* Keep sending SOFs while waiting at either boot menu. */
     return result;
 }

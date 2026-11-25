@@ -508,7 +508,9 @@ static void poll_keyboards(void)
         if (!d->keyboard)
             continue;
         u8 report[8];
-        if (transfer(d, &d->key, IN, report, sizeof report, true) != sizeof report)
+        int size = transfer(d, &d->key, IN, report, sizeof report, true);
+        trace_hid_poll(d, report, size);
+        if (size != sizeof report)
             continue;
         d->modifiers = report[0];
         const u8 *keys = report + 2;
@@ -522,6 +524,7 @@ static void poll_keyboards(void)
             if (!keys[j] || held(d->held, keys[j]))
                 continue;
             u16 key = hid_bios_key(keys[j], report[0], locks);
+            trace_hid_down(keys[j], key);
             if (key) {
                 queued[(queue_head + queued_count) % COUNT(queued)] = key;
                 queued_count++;
@@ -543,12 +546,15 @@ static void poll_keyboards(void)
 u16 usb_bios_key(bool consume)
 {
     poll_keyboards();
-    if (!queued_count)
+    if (!queued_count) {
+        trace_keyboard_call(0, 0);
         return 0;
+    }
     u16 key = queued[queue_head];
     if (consume) {
         queue_head = (queue_head + 1) % COUNT(queued);
         queued_count--;
     }
+    trace_keyboard_call(key, queued_count);
     return key;
 }

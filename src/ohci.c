@@ -395,6 +395,13 @@ int ohci_transfer(struct transfer *t)
             return -1;
         }
     if (failed) {
+#ifdef SECTORZERO_DEBUG
+        if (t->periodic) {
+            unsigned cc = td->flags >> 28;
+            bool delivered = !cc && !td->start && (q->ed.head & ~15u) == tail;
+            trace_hid_failure(delivered, cc < 14 ? cc : 0);
+        }
+#endif
         if (!t->periodic) {
             if (h->pci_id == PCI_ID_ZFMICRO_USB)
                 delay(1);

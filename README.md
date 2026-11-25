@@ -54,6 +54,16 @@ Build the diagnostic image with `make build/sectorzero-trace.lkrn`. Load it thro
 
 In 80-column BIOS text mode it writes the current resident disk read to the top of the active video page. `SZ13` shows the request number, BIOS function, LBA, sector count and destination. `READ` means the read has started, and `DONE` means the sectors were copied to the caller. `SZHC` shows the EHCI transfer phase, endpoint, length, qTD token and controller status. `SZERR` retains the first transfer or read failure across retries. For an EHCI failure, `SZREG` records USBCMD, the frame index at submission and failure, and the queue head overlay token. It also saves the PCI status and command register pair (`PCI`), the asynchronous list address (`AS`), and the PCI latency timer (`LT`) before driver recovery. All numbers are hexadecimal.
 
+When a BIOS client polls the native USB keyboard after handoff, three more VGA rows follow the input through INT 16h. For a missed tap at the Syslinux prompt, type `abcdef` with half a second between taps. Stop and photograph the rows and the prompt as soon as a character is missing. The histories survive the release of the key.
+
+| Row | What to look for |
+| --- | --- |
+| `SZKBD` | Controller, root port and endpoint of the last keyboard to supply a report. `POLL` counts interrupt-IN attempts and `OK` counts full reports. Idle keyboards commonly return no report. `GAP` and `MAX` give the latest and longest intervals between completed attempts in BIOS ticks (about 55 ms each). `LATE` counts transfers that the driver rejected but whose descriptors showed full completion when the schedule stopped. `ERR` counts sampled controller errors. |
+| `SZHID` | `RAW` holds the last eight report bytes. A release can leave all eight at zero. `DOWN` retains the last eight new HID usages, oldest first (`04` through `09` for A through F). `BAD` counts short or error-usage reports. `EC` retains the last controller error code or status bits. `CALL` counts entries into the resident keyboard service. |
+| `SZ16` | `PUT` counts BIOS keycodes enqueued. `PEEK` counts successful checks, including repeated checks of the same key. `GET` counts native keys returned by a read. `Q` is the remaining queue depth. `READ` retains the last six returned BIOS AX values, oldest first. For lowercase `abcdef`, expect `1e61 3062 2e63 2064 1265 2166`. |
+
+Counters cover all native keyboards from handoff and are displayed in hexadecimal. The keyboard trace uses VGA memory directly to avoid delaying polling with serial output.
+
 ## Verification
 
 `make test` runs the QEMU/SeaBIOS suite with disposable media. The tests also need QEMU for x86, mtools, and the BIOS files from the Debian Syslinux, PXELINUX, and ISOLINUX packages. To boot an actual OpenWrt kernel through PXE → USB → MBR → Syslinux, run:

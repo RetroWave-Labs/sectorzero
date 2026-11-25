@@ -10,12 +10,21 @@ static inline void debug_field(const char *label, u32 value)
     say(label);
     hex(value);
 }
+struct device;
 struct transfer;
+void trace_hid_poll(const struct device *d, const u8 *report, int size);
+void trace_hid_down(u8 usage, u16 bios_key);
+void trace_hid_failure(bool completed_late, u32 error);
+void trace_keyboard_call(u16 key, unsigned queued);
 void trace_read(u8 fn, u64 lba, unsigned count, u32 dest);
 void trace_result(const char *state, bool failed);
 void trace_ehci(const char *state, const struct transfer *t, u32 token, bool failed,
                 u16 first_frame, u32 overlay_token);
 #else
+#define trace_hid_poll(...) ((void)0)
+#define trace_hid_down(...) ((void)0)
+#define trace_hid_failure(...) ((void)0)
+#define trace_keyboard_call(...) ((void)0)
 #define trace_usb_scan false
 #define usb_report_read_error() ((void)0)
 #define debug_puts(s) ((void)0)

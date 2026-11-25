@@ -43,6 +43,7 @@ CASES = [
     "keyboard-uhci",
     "keyboard-bios",
     "syslinux-usb-keyboard",
+    "syslinux-keyboard-trace",
     "local-int16",
     "resident",
     "disk-trace",
@@ -333,6 +334,7 @@ def main():
             f.truncate(2 << 20)
         for name in cases:
             media, target, success = [], None, b"PAYLOAD READ OK"
+            syslinux_keyboard = name in ("syslinux-usb-keyboard", "syslinux-keyboard-trace")
             start = (
                 name if name in {"floppy", "cd", "rom", "pxe", "pxelinux"} else "linux"
             )
@@ -392,7 +394,7 @@ def main():
                     args.openwrt_controller,
                     partitioned(tmp, syslinux_disk(tmp, args.openwrt)),
                 )
-            if name == "syslinux-usb-keyboard":
+            if syslinux_keyboard:
                 media = [
                     *usb_args("ehci", partitioned(tmp, syslinux_disk(tmp, prompt=True))),
                     "-device", "pci-ohci,id=keyhc,num-ports=4",
@@ -498,22 +500,36 @@ def main():
                     media, target = ["-cdrom", str(iso)], b"BIOS CD-ROM"
                 success = b"ISOLINUX PAYLOAD OK"
             if name in ("disk-trace", "bad-trace", "ohci-queue-recovery", "late-ohci", "uhci-sector-error",
-                        "keyboard-ehci", "keyboard-bios"):
+                        "keyboard-ehci", "keyboard-bios", "syslinux-keyboard-trace"):
                 start = "debug"
             guest = Guest(
                 entry(start, tmp) + media,
                 tmp,
-                vga=name.startswith("keyboard-") or name in ("syslinux-usb-keyboard", "disk-trace"),
+                vga=name.startswith("keyboard-") or syslinux_keyboard or name == "disk-trace",
                 ps2=name == "keyboard-bios",
             )
             try:
                 menu = guest.wait(MENU, 35)
-                if name == "syslinux-usb-keyboard":
+                if syslinux_keyboard:
                     assert b"USB disk EHCI port 1" in menu
                     guest.press("down")
                     assert b"> USB disk EHCI port 1" in guest.wait(MENU)
                     guest.press("ret")
                     guest.wait(b"boot:")
+                    if name == "syslinux-keyboard-trace":
+                        # Tap at a steady cadence regardless of the guest's echo.
+                        for char in "aabbcc":
+                            guest.press(char)
+                            time.sleep(0.4)
+                        guest.wait(b"aabbcc", 3)
+                        screen = tmp / "keyboard.vga"
+                        guest.command("pmemsave", val=0xb8000, size=10 * 160, filename=str(screen))
+                        chars = screen.read_bytes()[::2]
+                        assert b"SZKBD OHCI P=04 EP=81" in chars, chars
+                        assert b"RAW=0000000000000000 DOWN=0000040405050606" in chars, chars
+                        assert re.search(rb"SZ16 PUT=0006 PEEK=[0-9a-f]{4} GET=0006 Q=00", chars), chars
+                        assert b"READ=1e61 1e61 3062 3062 2e63 2e63" in chars, chars
+                        guest.press("ctrl-u")
                     guest.press("shift-x")
                     guest.wait(b"X", 3)
                     guest.press("backspace")

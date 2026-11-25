@@ -60,6 +60,17 @@ static void show_registers(void)
         *cell++ = 0x1f20;
 }
 
+static bool text_page(unsigned rows)
+{
+    u8 mode = *(volatile u8 *)0x449;
+    u16 offset = *(volatile u16 *)0x44e;
+    if ((mode != 2 && mode != 3 && mode != 7) || *(volatile u16 *)0x44a != COLS ||
+        offset > 0x8000 - rows * COLS * 2)
+        return false;
+    page = (volatile u16 *)((mode == 7 ? 0xb0000u : 0xb8000u) + offset);
+    return true;
+}
+
 void trace_read(u8 fn, u64 lba, unsigned count, u32 dest)
 {
     static bool announced;
@@ -67,12 +78,8 @@ void trace_read(u8 fn, u64 lba, unsigned count, u32 dest)
         serial("Sector Zero: first INT 13h read\n");
         announced = true;
     }
-    u8 mode = *(volatile u8 *)0x449;
-    u16 offset = *(volatile u16 *)0x44e;
-    if ((mode != 2 && mode != 3 && mode != 7) || *(volatile u16 *)0x44a != COLS ||
-        offset > 0x8000 - 4 * COLS * 2)
+    if (!text_page(4))
         return;
-    page = (volatile u16 *)((mode == 7 ? 0xb0000u : 0xb8000u) + offset);
     reading = true;
     /* The loader may have scrolled the text page since the previous read. */
     for (unsigned i = 0; i < error_width; i++)
@@ -159,5 +166,154 @@ void trace_ehci(const char *phase, const struct transfer *t, u32 token, bool fai
         text(" #");
         number(reads, 4);
         remember_error();
+    }
+}
+
+/* Keyboard counters start at handoff. Keep a short history so a release
+   report and the caller's next empty peek cannot hide a missed press. */
+static struct {
+    const struct device *source;
+    u32 polls, reports, invalid, late, errors, last_error;
+    u32 poll_tick, gap, max_gap, draw_tick;
+    u32 calls, puts, peeks, gets;
+    u8 raw[8], down[8];
+    u16 read[6];
+    bool changed;
+} keyboard;
+extern u8 resident_keyboard;
+
+static u32 bios_ticks(void)
+{
+    return *(volatile u32 *)0x46c;
+}
+
+static u32 ticks_since(u32 now, u32 previous)
+{
+    /* The BIOS tick count resets at midnight. */
+    return now >= previous ? now - previous : now + 0x1800b0 - previous;
+}
+
+void trace_hid_poll(const struct device *d, const u8 *report, int size)
+{
+    if (!resident_keyboard)
+        return;
+    u32 now = bios_ticks();
+    if (keyboard.polls) {
+        keyboard.gap = ticks_since(now, keyboard.poll_tick);
+        if (keyboard.gap > keyboard.max_gap)
+            keyboard.max_gap = keyboard.gap;
+    }
+    keyboard.poll_tick = now;
+    keyboard.polls++;
+    if (!keyboard.source) {
+        keyboard.source = d;
+        keyboard.changed = true;
+    }
+    if (size == sizeof keyboard.raw) {
+        keyboard.source = d;
+        keyboard.reports++;
+        memcpy(keyboard.raw, report, sizeof keyboard.raw);
+        keyboard.changed = true;
+        for (unsigned i = 2; i < sizeof keyboard.raw; i++)
+            if (report[i] && report[i] <= 3) {
+                keyboard.invalid++;
+                break;
+            }
+    } else if (size >= 0)
+        keyboard.invalid++;
+}
+
+void trace_hid_failure(bool completed_late, u32 error)
+{
+    if (!resident_keyboard)
+        return;
+    if (completed_late)
+        keyboard.late++;
+    if (error) {
+        keyboard.errors++;
+        keyboard.last_error = error;
+    }
+}
+
+void trace_hid_down(u8 usage, u16 bios_key)
+{
+    if (!resident_keyboard)
+        return;
+    for (unsigned i = 1; i < COUNT(keyboard.down); i++)
+        keyboard.down[i - 1] = keyboard.down[i];
+    keyboard.down[COUNT(keyboard.down) - 1] = usage;
+    if (bios_key)
+        keyboard.puts++;
+}
+
+static void field(const char *label, u32 value, unsigned digits)
+{
+    text(label);
+    number(value, digits);
+}
+
+static void draw_keyboard(unsigned queued)
+{
+    if (!keyboard.source || !text_page(10))
+        return;
+    unsigned active = *(volatile u8 *)0x462 & 7;
+    unsigned cursor = *(volatile u8 *)(0x451 + active * 2);
+    unsigned top = cursor >= 4 && cursor <= 6 ? 7 : 4;
+    const struct device *d = keyboard.source;
+    row(top);
+    text("SZKBD ");
+    text(d->h->type == EHCI ? "EHCI" : d->h->type == OHCI ? "OHCI" : "UHCI");
+    field(" P=", d->port + 1, 2);
+    field(" EP=", 0x80 | d->key.ep, 2);
+    field(" POLL=", keyboard.polls, 4);
+    field(" OK=", keyboard.reports, 4);
+    field(" GAP=", keyboard.gap, 4);
+    field(" MAX=", keyboard.max_gap, 4);
+    field(" LATE=", keyboard.late, 4);
+    field(" ERR=", keyboard.errors, 4);
+
+    row(top + 1);
+    text("SZHID RAW=");
+    for (unsigned i = 0; i < COUNT(keyboard.raw); i++)
+        number(keyboard.raw[i], 2);
+    text(" DOWN=");
+    for (unsigned i = 0; i < COUNT(keyboard.down); i++)
+        number(keyboard.down[i], 2);
+    field(" BAD=", keyboard.invalid, 4);
+    field(" EC=", keyboard.last_error, 8);
+    field(" CALL=", keyboard.calls, 4);
+
+    row(top + 2);
+    field("SZ16 PUT=", keyboard.puts, 4);
+    field(" PEEK=", keyboard.peeks, 4);
+    field(" GET=", keyboard.gets, 4);
+    field(" Q=", queued, 2);
+    text(" READ=");
+    for (unsigned i = 0; i < COUNT(keyboard.read); i++)
+        field(i ? " " : "", keyboard.read[i], 4);
+}
+
+void trace_keyboard_call(u16 key, unsigned queued)
+{
+    if (!resident_keyboard)
+        return;
+    u8 fn = regs.a >> 8;
+    keyboard.calls++;
+    if (key && (fn == 0 || fn == 0x10)) {
+        keyboard.gets++;
+        for (unsigned i = 1; i < COUNT(keyboard.read); i++)
+            keyboard.read[i - 1] = keyboard.read[i];
+        keyboard.read[COUNT(keyboard.read) - 1] = key;
+        keyboard.changed = true;
+    } else if (key && (fn == 1 || fn == 0x11))
+        keyboard.peeks++;
+
+    /* Write directly to the text page on input and periodically while idle.
+       No BIOS calls or synchronous serial messages from the keyboard hook. */
+    u32 now = bios_ticks();
+    if (keyboard.changed || ticks_since(now, keyboard.draw_tick) >= 4) {
+        keyboard.draw_tick = now;
+        keyboard.changed = false;
+        draw_keyboard(queued);
     }
 }
