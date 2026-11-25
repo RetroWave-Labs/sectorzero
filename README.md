@@ -64,6 +64,16 @@ When a BIOS client polls the native USB keyboard after handoff, three more VGA r
 
 Counters cover all native keyboards from handoff and are displayed in hexadecimal. The keyboard trace uses VGA memory directly to avoid delaying polling with serial output.
 
+### Delayed echo at the Syslinux prompt
+
+If every tap reaches the prompt but characters sometimes appear late, check the `NOHALT` line in the USB disk's `syslinux.cfg`. The Syslinux 6.04 parser tested here starts reading the number eight characters after the start of `NOHALT`. With one space it skips the digit and leaves processor halting enabled. The following line has two spaces before the digit.
+
+```text
+NOHALT  1
+```
+
+This makes Syslinux poll while idle. With the same Sector Zero image and USB keyboard in QEMU, the median time from injecting a tap to its echo on the serial console fell from 80 ms to 3.4 ms across 20 taps per configuration.
+
 ## Verification
 
 `make test` runs the QEMU/SeaBIOS suite with disposable media. The tests also need QEMU for x86, mtools, and the BIOS files from the Debian Syslinux, PXELINUX, and ISOLINUX packages. To boot an actual OpenWrt kernel through PXE → USB → MBR → Syslinux, run:
