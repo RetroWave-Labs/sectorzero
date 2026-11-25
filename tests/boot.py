@@ -33,6 +33,7 @@ CASES = [
     "partition",
     "late",
     "late-ohci",
+    "ohci-queue-recovery",
     "bad",
     "keyboard-ehci",
     "keyboard-ohci",
@@ -329,6 +330,13 @@ def main():
             if name in CONTROLLERS:
                 media = usb_args(name, disk)
                 target = b"USB disk"
+            if name == "ohci-queue-recovery":
+                media = [
+                    *usb_args("ohci", disk),
+                    "-qtest", f"unix:{tmp}/qtest,server=on,wait=off",
+                    "-qtest-log", "/dev/null",
+                ]
+                target = b"USB disk"
             if name == "openwrt":
                 start, target, success = "pxe", b"USB disk", b"Linux version"
                 media = usb_args(
@@ -432,6 +440,23 @@ def main():
             )
             try:
                 menu = guest.wait(MENU, 35)
+                if name == "ohci-queue-recovery":
+                    assert target in menu
+                    bar = int(re.search(rb"OHCI PCI .* BAR0 ([0-9a-f]+)", menu)[1], 16)
+                    # Hide the control list from the HC during the next port scan.
+                    with socket.socket(socket.AF_UNIX) as qtest:
+                        qtest.settimeout(5)
+                        qtest.connect(str(tmp / "qtest"))
+                        qtest.sendall(f"writel {bar + 0x20:#x} 0\n".encode())
+                        assert qtest.makefile("rb").readline().strip() == b"OK"
+                    guest.send(b"r")
+                    failed = guest.wait(MENU)
+                    assert b"token 00000002 cc 0000000f" in failed
+                    assert b"OHCI list 00000000 expected " in failed
+                    assert b"OHCI frame start " in failed and b"OHCI idle, DMA off" in failed
+                    assert target not in failed
+                    guest.send(b"r")
+                    menu = guest.wait(MENU)
                 if name in ("late", "late-ohci"):
                     assert b"USB disk" not in menu
                     if name == "late-ohci":
