@@ -45,6 +45,8 @@ CASES = [
     "syslinux-usb-keyboard",
     "syslinux-keyboard-trace",
     "syslinux-uhci-keyboard",
+    "hid-actions",
+    "hid-actions-i8042",
     "local-int16",
     "uhci-buffered-int16",
     "resident",
@@ -58,7 +60,7 @@ CASES = [
 
 
 class Guest:
-    def __init__(self, args, tmp, vga=False, ps2=False):
+    def __init__(self, args, tmp, vga=False, ps2=False, reboot=False):
         self.log = b""
         self.pending = b""
         self.qmp = str(tmp / "qmp")
@@ -81,7 +83,7 @@ class Guest:
                 "none",
                 "-qmp",
                 f"unix:{self.qmp},server=on,wait=off",
-                "-no-reboot",
+                *([] if reboot else ["-no-reboot"]),
                 *args,
             ],
             stdin=subprocess.PIPE,
@@ -110,6 +112,10 @@ class Guest:
     def press(self, keys):
         self.command("human-monitor-command", **{"command-line": f"sendkey {keys} 45"})
         time.sleep(0.10)  # release before the next key press
+
+    def key_event(self, key, down):
+        event = {"type": "key", "data": {"key": {"type": "qcode", "data": key}, "down": down}}
+        self.command("input-send-event", events=[event])
 
     def command(self, command, **arguments):
         with socket.socket(socket.AF_UNIX) as conn:
@@ -312,6 +318,51 @@ def select_drive(guest, menu, target):
     guest.send(b"\r")
 
 
+def check_hid_actions(guest):
+    # Input events describe physical transitions. QEMU injects no autorepeat.
+    guest.key_event("down", True)
+    guest.wait(MENU)
+    guest.wait(MENU, 2)
+    guest.key_event("down", False)
+    for chord in ("delete", "ctrl-delete", "alt-delete"):
+        guest.press(chord)
+    guest.send(b"1")
+    assert b"Sector Zero starting" not in guest.wait(MENU)
+    guest.press("ctrl-alt-delete")
+    guest.wait(b"Sector Zero starting")
+    menu = guest.wait(MENU)
+    select_drive(guest, menu, b"USB disk")
+    guest.wait(b"boot:")
+    guest.key_event("v", True)
+    guest.wait(b"v")
+    start = time.monotonic()
+    guest.wait(b"vvv", 3)
+    assert time.monotonic() - start >= 0.35, "typematic started too soon"
+    guest.key_event("shift", True)
+    guest.wait(b"VV", 2)
+    guest.key_event("v", False)
+    guest.key_event("shift", False)
+    guest.press("x")
+    guest.wait(b"x")
+    time.sleep(0.35)
+    guest.press("k")
+    assert guest.wait(b"k") == b"", "character repeated after release"
+    guest.press("ctrl_r-alt_r-kp_decimal")
+    guest.wait(b"Sector Zero starting")
+    assert b"USB disk" in guest.wait(MENU)
+    guest.key_event("down", True)
+    guest.wait(MENU)
+    guest.wait(MENU, 2)
+    guest.command("device_del", id="typing_kbd")
+    time.sleep(0.3)
+    guest.send(b"1")
+    guest.wait(b"> BIOS disk")
+    guest.wait(MENU)
+    time.sleep(0.35)
+    guest.send(b"2")
+    assert b"> USB disk" in guest.wait(MENU), "repeat continued after unplug"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=[*CASES, "openwrt"], action="append")
@@ -336,7 +387,8 @@ def main():
             f.truncate(2 << 20)
         for name in cases:
             media, target, success = [], None, b"PAYLOAD READ OK"
-            uhci_keyboard = name == "syslinux-uhci-keyboard"
+            hid_actions = name in ("hid-actions", "hid-actions-i8042")
+            uhci_keyboard = name == "syslinux-uhci-keyboard" or hid_actions
             syslinux_keyboard = uhci_keyboard or name in ("syslinux-usb-keyboard", "syslinux-keyboard-trace")
             start = (
                 name if name in {"floppy", "cd", "rom", "pxe", "pxelinux"} else "linux"
@@ -400,11 +452,14 @@ def main():
             if syslinux_keyboard:
                 keyhc = "piix3-usb-uhci" if uhci_keyboard else "pci-ohci,num-ports=4"
                 port = 2 if uhci_keyboard else 4
-                media = [
-                    *usb_args("ehci", partitioned(tmp, syslinux_disk(tmp, prompt=True))),
-                    "-device", f"{keyhc},id=keyhc",
-                    "-device", f"usb-kbd,bus=keyhc.0,port={port},usb_version=1",
-                ]
+                media = usb_args("ehci", partitioned(tmp, syslinux_disk(tmp, prompt=True)))
+                if name == "hid-actions-i8042":
+                    media += ["-device", "usb-kbd,id=typing_kbd,bus=hc.0,port=2"]
+                else:
+                    media += [
+                        "-device", f"{keyhc},id=keyhc",
+                        "-device", f"usb-kbd,id=typing_kbd,bus=keyhc.0,port={port},usb_version=1",
+                    ]
             if name in ("local-int16", "uhci-buffered-int16"):
                 buffered = name == "uhci-buffered-int16"
                 probe = tmp / "int16.img"
@@ -513,11 +568,14 @@ def main():
                 entry(start, tmp) + media,
                 tmp,
                 vga=name.startswith("keyboard-") or syslinux_keyboard or name == "disk-trace",
-                ps2=name == "keyboard-bios",
+                ps2=name in ("keyboard-bios", "hid-actions-i8042"),
+                reboot=hid_actions,
             )
             try:
                 menu = guest.wait(MENU, 35)
-                if syslinux_keyboard:
+                if hid_actions:
+                    check_hid_actions(guest)
+                elif syslinux_keyboard:
                     assert b"USB disk EHCI port 1" in menu
                     guest.press("down")
                     assert b"> USB disk EHCI port 1" in guest.wait(MENU)
@@ -542,6 +600,11 @@ def main():
                         expected = rf"SZ16 PUT={count:04x} PEEK=[0-9a-f]{{4}} GET={count:04x} Q=00"
                         assert re.search(expected.encode(), chars), chars
                         assert f"READ={read}".encode() in chars, chars
+                        guest.press("ctrl-u")
+                    if name == "syslinux-usb-keyboard":
+                        guest.key_event("v", True)
+                        guest.wait(b"vvv", 3)
+                        guest.key_event("v", False)
                         guest.press("ctrl-u")
                     guest.press("shift-x")
                     guest.wait(b"X", 3)
@@ -568,12 +631,19 @@ def main():
                 if name == "local-int16":
                     for down, marker in [(True, b"INT16 CTRL"), (False, b"INT16 RELEASE")]:
                         guest.wait(marker)
-                        event = {"key": {"type": "qcode", "data": "ctrl_r"}, "down": down}
-                        guest.command("input-send-event", events=[{"type": "key", "data": event}])
+                        guest.key_event("ctrl_r", down)
                     guest.wait(b"INT16 ARROW")
                     guest.press("down")
                     guest.wait(b"INT16 READ")
                     guest.press("k")
+                    guest.wait(b"INT16 HOLD V")
+                    guest.key_event("v", True)
+                    guest.wait(b"INT16 V")
+                    for minimum in (0.85, 0.40):
+                        start = time.monotonic()
+                        guest.wait(b"INT16 V", 3)
+                        assert time.monotonic() - start >= minimum
+                    guest.key_event("v", False)
                     guest.wait(b"INT16 OK")
                 if name == "ohci-queue-recovery":
                     assert target in menu

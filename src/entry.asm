@@ -1,7 +1,7 @@
 bits 16
 section .entry progbits alloc exec write align=16
 global entry, regs, bios_op, resident_base, firmware, jump_address, jump_si, boot_drive
-extern menu, service, usb_bios_key, image_end, resident_end
+extern menu, service, usb_bios_key, usb_set_typematic, image_end, resident_end
 entry:
     jmp short bootstrap
 global usb11_only
@@ -117,6 +117,11 @@ protected:
 .service:
     cmp byte [ebx+service_kind],2
     jne .disk
+    cmp byte [ebx+regs+1],3
+    jne .key
+    call usb_set_typematic
+    jmp short .return
+.key:
     xor eax,eax
     test byte [ebx+regs+1],0x0f ; only AH=00/10 consumes the key
     setz al
@@ -285,6 +290,10 @@ service_return:
 keyboard_interrupt:
     cmp byte [cs:service_kind],0
     jne .chain
+    cmp ax,0x0300
+    je .poll
+    cmp ax,0x0305
+    je .poll
     cmp ah,2
     jbe .poll
     cmp ah,0x10
@@ -300,6 +309,8 @@ keyboard_return:
     mov byte [service_kind],0
     mov ebp,[user_bp]
     call load_regs
+    cmp ah,3
+    je keyboard_interrupt.chain   ; program any firmware keyboard as well
     cmp ah,2
     je .flags
     cmp ah,0x12

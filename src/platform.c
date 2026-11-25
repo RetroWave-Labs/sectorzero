@@ -127,6 +127,29 @@ void hex(u32 n)
     buf[8] = 0;
     say(buf);
 }
+_Noreturn void warm_reboot(void)
+{
+    *(volatile u16 *)0x472 = 0x1234; /* BIOS warm POST flag */
+    u32 end = deadline(50);
+    u8 status;
+    do {
+        status = inb(0x64);
+        if (status == 0xff)
+            break;
+        if (!(status & 2)) {
+            outb(0x64, 0xfe); /* pulse the i8042 reset line */
+            delay(50);
+            break;
+        }
+    } while (!expired(end));
+
+    /* PCs without an i8042 can reset on CPU shutdown (triple fault). */
+    const struct { u16 limit; u32 base; } PACK empty_idt = {0, 0};
+    __asm__ volatile("cli; lidt %0; int3" : : "m"(empty_idt) : "memory");
+    for (;;)
+        __asm__ volatile("hlt");
+}
+
 u32 pci_read(u16 id, u8 off)
 {
     outl(0xcf8, 0x80000000u | ((u32)id << 8) | (off & 0xfc));

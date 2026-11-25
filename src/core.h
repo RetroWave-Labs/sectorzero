@@ -63,11 +63,23 @@ void bios(u8 op);
 void say(const char *);
 void hex(u32);
 void serial(const char *);
+static inline u32 bios_ticks(void)
+{
+    return *(volatile u32 *)0x46c;
+}
+
+static inline u32 bios_ticks_since(u32 now, u32 previous)
+{
+    /* The BIOS tick count resets at midnight. */
+    return now >= previous ? now - previous : now + 0x1800b0 - previous;
+}
+
 void timer_init(void);
 u32 ticks(void);
 bool expired(u32);
 u32 deadline(unsigned ms);
 void delay(unsigned ms);
+_Noreturn void warm_reboot(void);
 u32 pci_read(u16 id, u8 off);
 void pci_write(u16 id, u8 off, u32);
 void usb_scan(void);

@@ -182,24 +182,13 @@ static struct {
 } keyboard;
 extern u8 resident_keyboard;
 
-static u32 bios_ticks(void)
-{
-    return *(volatile u32 *)0x46c;
-}
-
-static u32 ticks_since(u32 now, u32 previous)
-{
-    /* The BIOS tick count resets at midnight. */
-    return now >= previous ? now - previous : now + 0x1800b0 - previous;
-}
-
 void trace_hid_poll(const struct device *d, const u8 *report, int size)
 {
     if (!resident_keyboard)
         return;
     u32 now = bios_ticks();
     if (keyboard.polls) {
-        keyboard.gap = ticks_since(now, keyboard.poll_tick);
+        keyboard.gap = bios_ticks_since(now, keyboard.poll_tick);
         if (keyboard.gap > keyboard.max_gap)
             keyboard.max_gap = keyboard.gap;
     }
@@ -235,14 +224,18 @@ void trace_hid_result(bool completed_late, u32 error)
     }
 }
 
-void trace_hid_down(u8 usage, u16 bios_key)
+void trace_hid_down(u8 usage)
 {
     if (!resident_keyboard)
         return;
     for (unsigned i = 1; i < COUNT(keyboard.down); i++)
         keyboard.down[i - 1] = keyboard.down[i];
     keyboard.down[COUNT(keyboard.down) - 1] = usage;
-    if (bios_key)
+}
+
+void trace_key_queued(void)
+{
+    if (resident_keyboard)
         keyboard.puts++;
 }
 
@@ -311,7 +304,7 @@ void trace_keyboard_call(u16 key, unsigned queued)
     /* Write directly to the text page on input and periodically while idle.
        No BIOS calls or synchronous serial messages from the keyboard hook. */
     u32 now = bios_ticks();
-    if (keyboard.changed || ticks_since(now, keyboard.draw_tick) >= 4) {
+    if (keyboard.changed || bios_ticks_since(now, keyboard.draw_tick) >= 4) {
         keyboard.draw_tick = now;
         keyboard.changed = false;
         draw_keyboard(queued);

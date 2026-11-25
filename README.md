@@ -4,7 +4,7 @@ Sector Zero is a text-mode boot manager for older x86 PCs with a legacy BIOS. St
 
 The same image supports VGA and a two-way serial console on COM1 (115200 8N1). VGA is optional. The serial path works without an i8042. After handoff, configure the next loader and OS for serial output too.
 
-A directly attached USB boot keyboard remains available to BIOS programs through INT 16h after selecting a drive. This lets you type a label or edit kernel arguments at the Syslinux `boot:` prompt, including when the keyboard and disk use different USB controllers. Sector Zero translates USB keys using the US layout.
+A directly attached USB boot keyboard remains available to BIOS programs through INT 16h after selecting a drive. This lets you type a label or edit kernel arguments at the Syslinux `boot:` prompt, including when the keyboard and disk use different USB controllers. Sector Zero translates USB keys using the US layout. Hold a key to repeat it after a 500 ms delay, at about 11 characters per second. A BIOS client can change the delay and rate with INT 16h AX=0305h or restore the defaults with AX=0300h. In the menu and while a BIOS client reads the keyboard, Ctrl+Alt+Delete requests a warm reboot. Either Ctrl and Alt key works, with Delete or keypad Delete.
 
 ## Build and run
 

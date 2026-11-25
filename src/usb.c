@@ -8,6 +8,14 @@ static u8 next_address = 1;
 static u16 queued[16];
 static unsigned queue_head, queued_count;
 static bool scanned, buffered_keyboards;
+static struct {
+    struct device *device;
+    u8 usage;
+    u16 frame, wait;
+    u32 bios_tick;
+} repeat;
+enum { DEFAULT_DELAY_MS = 500, DEFAULT_PERIOD_MS = 92 };
+static u16 repeat_delay = DEFAULT_DELAY_MS, repeat_period = DEFAULT_PERIOD_MS;
 #ifdef SECTORZERO_DEBUG
 bool trace_usb_scan;  /* BIOS console calls are safe during the menu scan. */
 #endif
@@ -356,6 +364,7 @@ static void forget_devices(void)
         if (drives[i].kind != USB_DISK && drives[i].kind != USB_CD)
             drives[keep++] = drives[i];
     drive_count = keep;
+    repeat.device = NULL;
     nd = 0;
     buffered_keyboards = false;
     next_address = 1;
@@ -456,8 +465,24 @@ bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
             return true;
     return false;
 }
+static void stop_host(struct host *h)
+{
+    if (h->type == EHCI)
+        ehci_stop(h);
+    else if (h->type == OHCI)
+        ohci_stop(h);
+    else {
+        outw(h->base, 0);
+        pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffff) & ~4u);
+        (void)pci_read(h->pci, 4);
+        h->ready = false;
+    }
+}
+
 bool usb_finish(int keep_device)
 {
+    /* Do not carry a held menu selection into the guest as a repeat. */
+    repeat.device = NULL;
     bool keyboard_host[COUNT(hosts)] = {false}, have_keyboard = false;
     for (unsigned i = 0; i < nd; i++)
         if (devices[i].keyboard && devices[i].h->ready) {
@@ -468,16 +493,7 @@ bool usb_finish(int keep_device)
         struct host *h = hosts + i;
         if (!h->ready || keyboard_host[i] || (keep_device >= 0 && devices[keep_device].h == h))
             continue;
-        if (h->type == EHCI) {
-            ehci_stop(h);
-            continue;
-        }
-        if (h->type == OHCI) {
-            ohci_stop(h);
-            continue;
-        }
-        outw(h->base, 0);
-        pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffff) & ~4u);
+        stop_host(h);
     }
     return have_keyboard;
 }
@@ -506,12 +522,94 @@ static bool held(const u8 *keys, u8 code)
     return false;
 }
 
+/* USB frame counters run at 1 kHz even while a BIOS client is idle.
+   Use the low eleven bits common to all three controllers. */
+static u16 keyboard_frame(struct host *h)
+{
+    if (h->type == UHCI)
+        return inw(h->base + 6) & 0x7ff;
+    if (h->type == EHCI)
+        return (reg(h, 0x0c) >> 3) & 0x7ff;
+    return reg(h, 0x3c) & 0x7ff;
+}
+
+static bool keyboard_connected(struct device *d)
+{
+    struct host *h = d->h;
+    if (!h->ready)
+        return false;
+    if (h->type == UHCI)
+        return (inw(h->base + 16 + 2 * d->port) & 5) == 5;
+    if (h->type == EHCI)
+        return (reg(h, 0x44 + 4 * d->port) & 5) == 5;
+    return (reg(h, 0x54 + 4 * d->port) & 3) == 3;
+}
+
+static void time_repeat(u16 frame, u16 wait)
+{
+    repeat.frame = frame;
+    repeat.wait = wait;
+    repeat.bios_tick = bios_ticks();
+}
+
+void usb_set_typematic(void)
+{
+    /* INT 16h AX=0305h uses the AT keyboard's delay and rate encoding. */
+    u8 rate = regs.b & 31;
+    if ((regs.a & 0xff) == 0) {
+        repeat_delay = DEFAULT_DELAY_MS;
+        repeat_period = DEFAULT_PERIOD_MS;
+    } else {
+        repeat_delay = 250 * (1 + ((regs.b >> 8) & 3));
+        unsigned units = (8 + (rate & 7)) << (rate >> 3);
+        repeat_period = (1000 * units + 120) / 240;
+    }
+    if (repeat.device && repeat.device->h->ready)
+        time_repeat(keyboard_frame(repeat.device->h), repeat_delay);
+}
+
+static void enqueue_key(u16 key)
+{
+    queued[(queue_head + queued_count) % COUNT(queued)] = key;
+    queued_count++;
+    trace_key_queued();
+}
+
+static void repeat_key(void)
+{
+    struct device *d = repeat.device;
+    if (!d || queued_count)
+        return;
+    u16 frame = 0;
+    if (d->h->ready) {
+        frame = keyboard_frame(d->h);
+        /* A client may go an entire 2048 ms frame cycle without polling.
+           The BIOS tick disambiguates long gaps when IRQ0 is running. */
+        if (((frame - repeat.frame) & 0x7ff) < repeat.wait &&
+            bios_ticks_since(bios_ticks(), repeat.bios_tick) < 38)
+            return;
+    }
+    if (!keyboard_connected(d)) {
+        repeat.device = NULL;
+        memset(d->held, 0, sizeof d->held);
+        d->modifiers = 0;
+        return;
+    }
+    u16 key = hid_bios_key(repeat.usage, d->modifiers, locks);
+    if (key)
+        enqueue_key(key);
+    time_repeat(frame, repeat_period);
+}
+
 static void accept_keyboard_report(struct device *d, const u8 report[8])
 {
     d->modifiers = report[0];
     const u8 *keys = report + 2;
-    if (held(keys, 1) || held(keys, 2) || held(keys, 3))
-        return; /* HID rollover or device error. Wait for a valid report. */
+    bool rollover = held(keys, 1) || held(keys, 2) || held(keys, 3);
+    if (d == repeat.device && (rollover || !held(keys, repeat.usage)))
+        repeat.device = NULL;
+    if (rollover)
+        return;
     if (held(keys, 0x39) && !held(d->held, 0x39))
         locks ^= 0x40; /* Caps Lock */
     if (held(keys, 0x53) && !held(d->held, 0x53))
@@ -519,11 +617,21 @@ static void accept_keyboard_report(struct device *d, const u8 report[8])
     for (unsigned j = 0; j < COUNT(d->held); j++) {
         if (!keys[j] || held(d->held, keys[j]))
             continue;
-        u16 key = hid_bios_key(keys[j], report[0], locks);
-        trace_hid_down(keys[j], key);
+        u8 usage = keys[j];
+        if ((usage == 0x4c || usage == 0x63) && (report[0] & 0x11) && (report[0] & 0x44)) {
+            /* Stop resident DMA before POST can reuse the schedule memory. */
+            for (unsigned i = 0; i < nh; i++)
+                if (hosts[i].ready)
+                    stop_host(&hosts[i]);
+            warm_reboot();
+        }
+        u16 key = hid_bios_key(usage, report[0], locks);
+        trace_hid_down(usage);
         if (key) {
-            queued[(queue_head + queued_count) % COUNT(queued)] = key;
-            queued_count++;
+            enqueue_key(key);
+            repeat.device = d;
+            repeat.usage = usage;
+            time_repeat(keyboard_frame(d->h), repeat_delay);
         }
     }
     memcpy(d->held, keys, sizeof d->held);
@@ -556,6 +664,9 @@ static void poll_keyboards(void)
             accept_keyboard_report(d, report);
         }
     }
+    /* Drain real transitions first, including any buffered release. */
+    if (due || (repeat.device && repeat.device->buffered_keyboard))
+        repeat_key();
     u8 mods = 0;
     for (unsigned i = 0; i < nd; i++)
         mods |= devices[i].modifiers;

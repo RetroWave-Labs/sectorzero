@@ -95,6 +95,22 @@ org 0x7c00
     int 0x16
     cmp ax,0x2d78
     jne fail
+    mov ax,0x0305              ; one-second delay, two repeats per second
+    mov bx,0x031f
+    int 0x16
+    mov si,typematic
+    call print
+    mov cx,3
+.typematic:
+    mov ah,0x10
+    int 0x16
+    cmp ax,0x2f76             ; V held throughout
+    jne fail
+    mov si,repeat_key
+    call print
+    loop .typematic
+    mov ax,0x0300              ; restore the default rate and delay
+    int 0x16
     mov si,success
     jmp short done
 fail:
@@ -123,6 +139,8 @@ print:
 paused: db "INT16 PAUSED",13,10,0
 expected: db "vvkv",0
 %endif
+typematic: db "INT16 HOLD V",13,10,0
+repeat_key: db "INT16 V",13,10,0
 arrow: db "INT16 ARROW",13,10,0
 ctrl: db "INT16 CTRL",13,10,0
 release: db "INT16 RELEASE",13,10,0
