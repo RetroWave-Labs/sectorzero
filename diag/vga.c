@@ -10,7 +10,8 @@ static bool reading;
 static u16 first_error[COLS];
 static unsigned read_width, error_width;
 static bool have_registers;
-static u32 command, overlay;
+static u32 command, overlay, pci_state, async_list;
+static u8 pci_latency;
 static u16 frame_before, frame_after;
 
 static void row(unsigned index)
@@ -49,6 +50,12 @@ static void show_registers(void)
     number(frame_after, 4);
     text(" QH=");
     number(overlay, 8);
+    text(" PCI=");
+    number(pci_state, 8);
+    text(" AS=");
+    number(async_list, 8);
+    text(" LT=");
+    number(pci_latency, 2);
     while (cell < page + 4 * COLS)
         *cell++ = 0x1f20;
 }
@@ -135,6 +142,9 @@ void trace_ehci(const char *phase, const struct transfer *t, u32 token, bool fai
         frame_before = first_frame;
         frame_after = reg(t->d->h, 0x0c);
         overlay = overlay_token;
+        pci_state = pci_read(t->d->h->pci, 4);
+        async_list = reg(t->d->h, 0x18);
+        pci_latency = pci_read(t->d->h->pci, 0x0c) >> 8;
         have_registers = true;
         show_registers();
     }

@@ -4,17 +4,33 @@
 enum {
     CMD = 0, STATUS = 4, FRAME_INDEX = 0x0c,
     RUN = 1, HC_RESET = 2, PERIODIC_ENABLE = 0x10, ASYNC_ENABLE = 0x20,
-    HALTED = 1 << 12, ITC_1MS = 8 << 16,
+    HALTED = 1 << 12, HOST_ERROR = 1 << 4, ITC_1MS = 8 << 16,
+    END = 1, QH_LINK = 2, HEAD = 1 << 15, TD_HALTED = 0x40, TD_ACTIVE = 0x80,
 };
 
 struct qtd {
-    volatile u32 next, alt, token, page[5];
-} ALIGN(32);
-struct qhead {
-    volatile u32 link, ep, caps, current, next, alt, token, page[5];
+    volatile u32 next, alt, token, page[5], high[5];
 } ALIGN(64);
-static struct qhead qh;
-static struct qtd td;
+struct qhead {
+    volatile u32 link, ep, caps, current, next, alt, token, page[5], high[5];
+} ALIGN(128);
+
+/* One transfer runs at a time. Keep separate queues for control, bulk IN and
+   bulk OUT so BOT commands can use their existing endpoint across reads. */
+struct queue {
+    struct qhead qh;
+    struct qtd td[2];
+};
+struct schedule {
+    struct qhead head;
+    struct queue async[3];
+    u8 producer[3];
+};
+static struct schedule schedules[8];
+static unsigned schedule_count;
+/* Periodic DMA is disabled and acknowledged before another host can use it. */
+static struct qhead periodic_qh;
+static struct qtd periodic_td;
 static u32 frames[1024] ALIGN(4096);
 
 void ehci_stop(struct host *h)
@@ -25,6 +41,37 @@ void ehci_stop(struct host *h)
     pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffffu) & ~4u);
     (void)pci_read(h->pci, 4);
     h->ready = false;
+}
+
+static bool init_schedule(struct host *h)
+{
+    if (!h->root) {
+        if (schedule_count == COUNT(schedules))
+            return false;
+        h->root = phys(&schedules[schedule_count++]);
+    }
+    struct schedule *s = (void *)h->root;
+    memset(s, 0, sizeof *s);
+    s->head.ep = HEAD;
+    s->head.next = s->head.alt = END;
+    s->head.token = TD_HALTED;
+    u32 link = phys(&s->head) | QH_LINK;
+    for (unsigned i = COUNT(s->async); i-- > 0;) {
+        struct qhead *qh = &s->async[i].qh;
+        qh->link = link;
+        qh->next = qh->alt = END;
+        qh->token = TD_HALTED;
+        link = phys(qh) | QH_LINK;
+    }
+    s->head.link = link;
+    periodic_qh.link = periodic_qh.next = periodic_qh.alt = END;
+    periodic_qh.token = TD_HALTED;
+    for (unsigned i = 0; i < COUNT(frames); i++)
+        frames[i] = phys(&periodic_qh) | QH_LINK;
+    barrier();
+    wr(h, 0x14, phys(frames));
+    wr(h, 0x18, phys(&s->head));
+    return true;
 }
 
 bool ehci_init(struct host *h)
@@ -64,9 +111,17 @@ bool ehci_init(struct host *h)
     pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffffu) | 6);
     if (*(volatile u32 *)(cap + 8) & 1)
         wr(h, 0x10, 0);
+    if (!init_schedule(h)) {
+        ehci_stop(h);
+        return false;
+    }
     wr(h, STATUS, 0x3f); /* clear inherited write-one-to-clear events */
     /* An interrupt threshold of zero is reserved, even with USBINTR masked. */
-    wr(h, CMD, ITC_1MS | RUN);
+    wr(h, CMD, ITC_1MS | RUN | ASYNC_ENABLE);
+    if (!reg_wait(h, STATUS, ASYNC_ENABLE << 10, ASYNC_ENABLE << 10, 100)) {
+        ehci_stop(h);
+        return false;
+    }
     wr(h, 0x40, 1);
     for (unsigned p = 0; p < h->ports; p++)
         wr(h, 0x44 + 4 * p, reg(h, 0x44 + 4 * p) | 0x1000);
@@ -92,68 +147,115 @@ int ehci_port(struct host *h, unsigned p)
     wr(h, off, (reg(h, off) & ~0x2a) | 0x2000);
     return -1;
 }
+/* Wait for ownership before rewriting an endpoint or recycling an in-flight
+   descriptor after timeout. On failure, fence the controller's DMA. */
+static bool set_schedule(struct host *h, u32 enable, bool on)
+{
+    u32 cmd = reg(h, CMD);
+    if (cmd & RUN) {
+        wr(h, CMD, on ? cmd | enable : cmd & ~enable);
+        u32 mask = enable << 10;
+        if (reg_wait(h, STATUS, mask, on ? mask : 0, 100) &&
+            !(reg(h, STATUS) & (HALTED | HOST_ERROR)))
+            return true;
+    }
+    ehci_stop(h);
+    return false;
+}
+
+static bool configure_async(struct host *h, unsigned index, u32 endpoint)
+{
+    struct schedule *s = (void *)h->root;
+    struct queue *q = &s->async[index];
+    if (!set_schedule(h, ASYNC_ENABLE, false))
+        return false;
+    s->producer[index] = 0;
+    /* The horizontal link remains part of the controller's permanent ring. */
+    q->qh.ep = endpoint;
+    q->qh.caps = 1u << 30;
+    q->qh.current = 0;
+    q->qh.next = phys(q->td);
+    q->qh.alt = END;
+    q->qh.token = 0;
+    for (unsigned i = 0; i < COUNT(q->td); i++) {
+        q->td[i].token = 0;
+        q->td[i].next = q->td[i].alt = phys(&q->td[i ^ 1]);
+    }
+    barrier();
+    return set_schedule(h, ASYNC_ENABLE, true);
+}
+
 int ehci_transfer(struct transfer *t)
 {
     struct host *h = t->d->h;
-    unsigned sched = t->periodic ? PERIODIC_ENABLE : ASYNC_ENABLE;
-    unsigned active = sched << 10;
+    struct schedule *s = (void *)h->root;
+    unsigned index = t->p->ep == 0 ? 0 : t->token == IN ? 1 : 2;
+    struct queue *q = &s->async[index];
+    struct qhead *qh = t->periodic ? &periodic_qh : &q->qh;
+    struct qtd *td = t->periodic ? &periodic_td : &q->td[s->producer[index]];
+    u32 addr = phys(t->buf);
+    unsigned offset = addr & 4095;
+    if (t->len > 5 * 4096u - offset)
+        return -1;
+    u32 endpoint = t->d->addr | (t->p->ep << 8) | (2 << 12) | (1 << 14) |
+                   ((u32)t->p->packet << 16);
 #ifdef DISK_TRACE
     u16 first_frame = reg(h, FRAME_INDEX);
 #endif
-    if (!(reg(h, CMD) & RUN)) {
-        trace_ehci("HALT", t, td.token, true, first_frame, qh.token);
+    if (!(reg(h, CMD) & RUN) || (reg(h, STATUS) & HOST_ERROR)) {
+        trace_ehci("HALT", t, td->token, true, first_frame, qh->token);
         ehci_stop(h);
         return -1;
     }
-    memset(&qh, 0, sizeof qh);
-    memset(&td, 0, sizeof td);
-    td.next = td.alt = 1;
-    td.token = ((u32)t->p->toggle << 31) | (t->len << 16) | (3 << 10) | (t->token << 8) | 0x80;
-    td.page[0] = phys(t->buf);
-    for (unsigned i = 1; i < 5; i++)
-        td.page[i] = (td.page[0] & ~4095u) + 4096 * i;
-    qh.link = t->periodic ? 1 : phys(&qh) | 2;
-    qh.ep = t->d->addr | (t->p->ep << 8) | (2 << 12) | (1 << 14) | (t->p->packet << 16);
-    if (!t->periodic)
-        qh.ep |= (1 << 15) | (4u << 28); /* reclamation head, NAK reload */
-    qh.caps = (1u << 30) | (t->periodic ? 1 : 0);
-    qh.next = phys(&td);
-    qh.alt = 1;
     if (t->periodic) {
-        for (unsigned i = 0; i < COUNT(frames); i++)
-            frames[i] = phys(&qh) | 2;
-        wr(h, 0x14, phys(frames));
-    } else
-        wr(h, 0x18, phys(&qh));
+        memset(qh, 0, sizeof *qh);
+        qh->link = qh->alt = END;
+        qh->ep = endpoint;
+        qh->caps = (1u << 30) | 1;
+        qh->next = phys(td);
+        td->next = td->alt = END;
+    } else {
+        endpoint |= 4u << 28; /* The reclamation head is a separate, halted QH. */
+        if (qh->ep != endpoint || (qh->token & TD_HALTED)) {
+            if (!configure_async(h, index, endpoint))
+                return -1;
+            td = &q->td[0];
+        }
+    }
+
+    /* The successor is already linked and inactive. Publish Active last so
+       the HC can revisit this queue without seeing partially written pages. */
+    td->page[0] = t->len ? addr : 0;
+    for (unsigned i = 1; i < COUNT(td->page); i++)
+        td->page[i] = offset + t->len > 4096 * i ? addr - offset + 4096 * i : 0;
     barrier();
-    wr(h, CMD, reg(h, CMD) | sched);
-    trace_ehci("START", t, td.token, false, first_frame, qh.token);
-    /* EHCI 4.8 requires matching enable/status before changing enable again. */
-    if (!reg_wait(h, STATUS, active, active, 100)) {
-        trace_ehci("START", t, td.token, true, first_frame, qh.token);
-        ehci_stop(h);
+    td->token = ((u32)t->p->toggle << 31) | (t->len << 16) | (1 << 15) |
+                (3 << 10) | (t->token << 8) | TD_ACTIVE;
+    barrier();
+    if (t->periodic && !set_schedule(h, PERIODIC_ENABLE, true))
         return -1;
-    }
-    trace_ehci("WAIT", t, td.token, false, first_frame, qh.token);
+    trace_ehci("WAIT", t, td->token, false, first_frame, qh->token);
     u32 end = deadline(t->periodic ? 12 : 1000);
-    while ((td.token & 0x80) && !expired(end)) {
+    while ((td->token & TD_ACTIVE) && !expired(end)) {
     }
-    if ((td.token & 0x80) && !(reg(h, CMD) & RUN)) {
-        trace_ehci("HALT", t, td.token, true, first_frame, qh.token);
+    u32 token = td->token;
+    if (reg(h, STATUS) & (HALTED | HOST_ERROR)) {
+        trace_ehci("HALT", t, token, true, first_frame, qh->token);
         ehci_stop(h);
         return -1;
     }
-    trace_ehci("STOP", t, td.token, (td.token & 0xfc) != 0, first_frame, qh.token);
-    wr(h, CMD, reg(h, CMD) & ~sched);
-    if (!reg_wait(h, STATUS, active, 0, 100)) {
-        trace_ehci("STUCK", t, td.token, true, first_frame, qh.token);
-        ehci_stop(h);
-        return -1;
+    unsigned left = (token >> 16) & 0x7fff;
+    bool failed = (token & 0xfc) || left > t->len;
+    trace_ehci(failed ? "ERROR" : "DONE", t, token, failed, first_frame, qh->token);
+    if (t->periodic) {
+        if (!set_schedule(h, PERIODIC_ENABLE, false))
+            return -1;
+    } else if (failed) {
+        if (!configure_async(h, index, endpoint))
+            return -1;
+    } else {
+        s->producer[index] ^= 1;
     }
-    if (td.token & 0xfc) {
-        trace_ehci("ERROR", t, td.token, true, first_frame, qh.token);
-        return -1;
-    }
-    trace_ehci("DONE", t, td.token, false, first_frame, qh.token);
-    return t->len - ((td.token >> 16) & 0x7fff);
+    barrier();
+    return failed ? -1 : (int)(t->len - left);
 }

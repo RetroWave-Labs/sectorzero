@@ -48,6 +48,7 @@ CASES = [
     "companion",
     "read-retry",
     "ehci-halt",
+    "ehci-ring",
     "usb11-companion",
 ]
 
@@ -355,10 +356,13 @@ def main():
             if name in CONTROLLERS:
                 media = usb_args(name, disk)
                 target = b"USB disk"
-            if name == "ehci-halt":
+            if name in ("ehci-halt", "ehci-ring"):
                 media = usb_args("ehci", disk)
                 media[1] += ",addr=08.0"
                 media += ["-qtest", f"unix:{tmp}/qtest,server=on,wait=off", "-qtest-log", "/dev/null"]
+            if name == "ehci-ring":
+                target = b"USB disk"
+                media += ["-device", "usb-ehci,id=other,addr=09.0"]
             if name == "usb11-companion":
                 start, target, success = name, b"USB disk", b"ISOLINUX PAYLOAD OK"
                 media = usb_args("ehci", partitioned(tmp, syslinux_disk(tmp)))
@@ -593,6 +597,40 @@ def main():
                     guest.wait(b"USB READ(10)")
                     guest.wait(b"Boot failed: could not read disk sector 0.")
                     guest.wait(MENU)
+                if name == "ehci-ring":
+                    # Both live controllers must have their own halted reclamation head.
+                    with socket.socket(socket.AF_UNIX) as qtest:
+                        qtest.settimeout(5)
+                        qtest.connect(str(tmp / "qtest"))
+                        with qtest.makefile("rwb", buffering=0) as stream:
+                            command = partial(qtest_command, stream)
+                            rings = []
+                            for slot in (8, 9):
+                                command(f"outl 0xcf8 {0x80000010 | (slot << 11):#x}")
+                                cap = command("inl 0xcfc") & ~15
+                                op = cap + (command(f"readl {cap:#x}") & 255)
+                                assert command(f"readl {op + 4:#x}") & (1 << 15)
+                                qh = command(f"readl {op + 0x18:#x}") & ~31
+                                ring = []
+                                while qh not in ring:
+                                    assert qh and len(ring) < 4
+                                    ring.append(qh)
+                                    link = command(f"readl {qh:#x}")
+                                    assert link & 31 == 2
+                                    qh = link & ~31
+                                assert len(ring) == 4 and qh == ring[0]
+                                heads = [q for q in ring if command(f"readl {q+4:#x}") & 0x8000]
+                                assert len(heads) == 1
+                                head = heads[0]
+                                assert command(f"readl {head+24:#x}") & 0x40
+                                i = ring.index(head)
+                                rings.append(ring[i:] + ring[:i])
+                            assert set(rings[0]).isdisjoint(rings[1])
+                            # Lose the bulk IN queue's next descriptor while idle. The first
+                            # sector read must recover the endpoint and retry on the same disk.
+                            bulk_in = rings[0][2]
+                            assert command(f"readl {bulk_in+16:#x}") & ~31
+                            command(f"writel {bulk_in+16:#x} 1")
                 if name == "ehci-halt":
                     with socket.socket(socket.AF_UNIX) as qtest:
                         qtest.settimeout(5)
