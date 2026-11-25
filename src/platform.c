@@ -129,6 +129,7 @@ void hex(u32 n)
 }
 _Noreturn void reboot_to_firmware(void)
 {
+    usb_shutdown();
     /* Firmware owns USB again after reset. Request a full POST so it
        can enumerate the keyboard before handing off to a PXE menu. */
     *(volatile u16 *)0x472 = 0;

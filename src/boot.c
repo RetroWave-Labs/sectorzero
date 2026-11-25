@@ -379,7 +379,7 @@ static void show(unsigned pos, int part)
         }
         say("\n");
     }
-    say("Up/Down select, Enter boot, P partition, R rescan, Esc back\n");
+    say("Up/Down select, Enter boot, P partition, R rescan, X reboot, Esc back\n");
 }
 void menu(void)
 {
@@ -408,6 +408,10 @@ void menu(void)
         int c = get_key();
         if (!c)
             continue;
+        if (c == 'x' || c == 'X') {
+            say("Rebooting...\n");
+            reboot_to_firmware();
+        }
         if (c == 'r' || c == 'R') {
             if (extended)
                 usb_scan();

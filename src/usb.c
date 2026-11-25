@@ -479,7 +479,7 @@ static void stop_host(struct host *h)
     }
 }
 
-static _Noreturn void reboot_from_usb(void)
+void usb_shutdown(void)
 {
     /* Stop DMA on every owned controller before switching port routing.
        Handoff may already have stopped a host that the BIOS will need. */
@@ -495,7 +495,6 @@ static _Noreturn void reboot_from_usb(void)
         else if (h->type == UHCI)
             uhci_reset_for_reboot(h);
     }
-    reboot_to_firmware();
 }
 
 bool usb_finish(int keep_device)
@@ -638,7 +637,7 @@ static void accept_keyboard_report(struct device *d, const u8 report[8])
             continue;
         u8 usage = keys[j];
         if ((usage == 0x4c || usage == 0x63) && (report[0] & 0x11) && (report[0] & 0x44))
-            reboot_from_usb();
+            reboot_to_firmware();
         u16 key = hid_bios_key(usage, report[0], locks);
         trace_hid_down(usage);
         if (key) {

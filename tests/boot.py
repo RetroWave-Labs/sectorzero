@@ -28,6 +28,7 @@ CASES = [
     "pxe",
     "pxelinux",
     "lpxelinux-reboot",
+    "serial-reboot",
     *CONTROLLERS,
     "usb-cd",
     "local-cd",
@@ -600,7 +601,7 @@ def main():
                 tmp,
                 vga=name.startswith("keyboard-") or syslinux_keyboard or name == "disk-trace",
                 ps2=name in ("keyboard-bios", "hid-actions-i8042"),
-                reboot=hid_actions or network_reboot,
+                reboot=hid_actions or network_reboot or name == "serial-reboot",
             )
             try:
                 if network_reboot:
@@ -618,7 +619,15 @@ def main():
                     assert re.search(r"usb_uhci_mmio_writew addr 0x0+, val 0x0*2\b", shutdown), shutdown
                     assert re.search(r"usb_uhci_mmio_writew addr 0x0*12, val 0x0+\b", shutdown), shutdown
                 menu = guest.wait(MENU, 35)
-                if hid_actions:
+                if name == "serial-reboot":
+                    for key in (b"x", b"X"):
+                        assert b"X reboot" in menu
+                        assert b"disk " not in menu
+                        guest.send(key)
+                        guest.wait(b"Rebooting...")
+                        guest.wait(b"Sector Zero starting")
+                        menu = guest.wait(MENU)
+                elif hid_actions:
                     check_hid_actions(guest)
                 elif syslinux_keyboard:
                     boot_usb_prompt(guest, menu)

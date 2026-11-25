@@ -84,6 +84,7 @@ u32 pci_read(u16 id, u8 off);
 void pci_write(u16 id, u8 off, u32);
 void pci_write16(u16 id, u8 off, u16);
 void usb_scan(void);
+void usb_shutdown(void);
 bool usb_finish(int keep_device);
 void usb_location(unsigned id);
 u16 usb_bios_key(bool consume);

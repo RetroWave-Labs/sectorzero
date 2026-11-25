@@ -19,7 +19,7 @@ qemu-system-i386 -machine pc,i8042=off -vga none -display none \
   -device usb-storage,bus=hc.0,port=1,drive=stick
 ```
 
-Use a bootable disk image for `stick.img`. Arrow keys select a drive and Enter boots it. Digits 1–9 select the corresponding menu row. On a disk, P cycles through the four primary MBR partition slots and back to the whole disk. Escape restores the whole-disk selection. R rescans USB ports and media.
+Use a bootable disk image for `stick.img`. Arrow keys select a drive and Enter boots it. Digits 1–9 select the corresponding menu row. On a disk, P cycles through the four primary MBR partition slots and back to the whole disk. Escape restores the whole-disk selection. R rescans USB ports and media. Press X in the menu to reboot immediately from either console.
 
 | Build output | How to use it |
 | --- | --- |
