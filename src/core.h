@@ -87,5 +87,6 @@ extern struct drive drives[32];
 extern unsigned drive_count;
 bool read_blocks(const struct drive *, u32 lba, unsigned count, void *);
 bool usb_read(unsigned dev, u32 lba, unsigned count, void *);
+void usb_report_read_error(void);
 void menu(void);
 void service(void);

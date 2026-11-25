@@ -115,6 +115,37 @@ struct csw {
     u32 sig, tag, residue;
     u8 status;
 } PACK;
+static struct {
+    const char *phase;
+    int received;
+    u32 expected, residue;
+    u8 status;
+} read_error;
+
+void usb_report_read_error(void)
+{
+    if (!read_error.phase)
+        return;
+    say("USB READ(10) ");
+    say(read_error.phase);
+    say(" expected ");
+    hex(read_error.expected);
+    if (read_error.received < 0)
+        say(" transfer failed");
+    else {
+        say(" got ");
+        hex(read_error.received);
+    }
+    say("\n");
+    if (read_error.status || read_error.residue) {
+        say("USB CSW status ");
+        hex(read_error.status);
+        say(" residue ");
+        hex(read_error.residue);
+        say("\n");
+    }
+}
+
 static bool scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsigned len)
 {
     struct cbw cb = {.sig = 0x43425355,
@@ -124,26 +155,48 @@ static bool scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsi
                      .cdb_len = d->atapi ? 12 : clen};
     struct csw cs = {0};
     memcpy(cb.cmd, cmd, clen);
-    if (transfer(d, &d->out, OUT, &cb, sizeof cb, false) != (int)sizeof cb)
-        goto recover;
+    const char *phase = "command";
+    unsigned expected = sizeof cb;
+    int got = transfer(d, &d->out, OUT, &cb, sizeof cb, false);
+    bool reset = true;
+    if (got != (int)expected)
+        goto failed;
     unsigned pos = 0;
     while (pos < len) {
         unsigned part = len - pos;
         if (part > sizeof bounce)
             part = sizeof bounce;
-        int got = transfer(d, &d->in, IN, bounce, part, false);
-        if (got < 0)
-            goto recover;
+        phase = "data";
+        expected = part;
+        got = transfer(d, &d->in, IN, bounce, part, false);
+        if (got < 0 || (unsigned)got > part)
+            goto failed;
         memcpy((u8 *)buf + pos, bounce, got);
         pos += got;
         if ((unsigned)got < part)
             break;
     }
-    if (transfer(d, &d->in, IN, &cs, sizeof cs, false) != (int)sizeof cs || cs.sig != 0x53425355 ||
-        cs.tag != cb.tag || cs.status > 1)
-        goto recover;
-    return !cs.status && !cs.residue && pos == len;
-recover:
+    phase = "status";
+    expected = sizeof cs;
+    got = transfer(d, &d->in, IN, &cs, sizeof cs, false);
+    if (got != (int)expected || cs.sig != 0x53425355 || cs.tag != cb.tag || cs.status > 1)
+        goto failed;
+    if (!cs.status && !cs.residue && pos == len)
+        return true;
+    phase = "result";
+    expected = len;
+    got = pos;
+    reset = false;
+failed:
+    if (cmd[0] == 0x28) {
+        read_error.phase = phase;
+        read_error.expected = expected;
+        read_error.received = got;
+        read_error.residue = cs.residue;
+        read_error.status = cs.status;
+    }
+    if (!reset)
+        return false;
     control(d, 0x21, 0xff, 0, d->iface, 0, 0);
     control(d, 2, 1, 0, 128 | d->in.ep, 0, 0);
     control(d, 2, 1, 0, d->out.ep, 0, 0);
@@ -372,6 +425,7 @@ void usb_scan(void)
 }
 bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
 {
+    read_error.phase = NULL;
     if (n >= nd || !count || count > 65535)
         return false;
     unsigned size = 0;
@@ -381,7 +435,7 @@ bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
     if (!size)
         return false;
     u8 cmd[10] = {0x28, 0, lba >> 24, lba >> 16, lba >> 8, lba, 0, count >> 8, count};
-    for (int retry = 0; retry < 2; retry++)
+    for (int retry = 0; retry < 2 && devices[n].h->ready; retry++)
         if (scsi(devices + n, cmd, sizeof cmd, buf, count * size))
             return true;
     return false;

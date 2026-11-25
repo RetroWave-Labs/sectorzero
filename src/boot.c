@@ -297,26 +297,41 @@ static bool optical_boot(const struct drive *d)
     }
     return false;
 }
-static bool boot(unsigned index, int part)
+static const char *boot(unsigned index, int part)
 {
     selected = drives[index];
     jump_si = 0;
     bool optical = selected.kind == USB_CD || selected.kind == BIOS_CD;
     if (optical) {
         if (!optical_boot(&selected))
-            return false;
+            return "could not load an x86 El Torito boot image.";
     } else {
-        if (!read_blocks(&selected, 0, 1, sector))
-            return false;
+        if (!read_blocks(&selected, 0, 1, sector)) {
+            if (selected.kind == USB_DISK)
+                usb_report_read_error();
+            return "could not read disk sector 0.";
+        }
         if (part >= 0) {
             memcpy((void *)0x600, sector, 512);
             struct partition *p = (void *)(0x600 + 446 + part * 16);
-            if (!p->type || !p->length || !read_blocks(&selected, p->start, 1, sector))
-                return false;
+            if (!p->type || !p->length)
+                return "selected partition slot is empty.";
+            if (p->start >= selected.blocks)
+                return "partition starts beyond the end of the disk.";
+            if (!read_blocks(&selected, p->start, 1, sector)) {
+                if (selected.kind == USB_DISK)
+                    usb_report_read_error();
+                return "could not read partition boot sector.";
+            }
             jump_si = phys(p);
         }
-        if (sector[510] != 0x55 || sector[511] != 0xaa)
-            return false;
+        if (sector[510] != 0x55 || sector[511] != 0xaa) {
+            say("Signature bytes at offset 510: ");
+            hex((sector[510] << 8) | sector[511]);
+            say("\n");
+            return part >= 0 ? "partition boot sector has no 55AA signature."
+                             : "disk sector 0 has no 55AA signature.";
+        }
         jump_address = 0x7c00;
         memcpy((void *)jump_address, sector, 512);
     }
@@ -338,7 +353,7 @@ static bool boot(unsigned index, int part)
     if (virtual_id || resident_keyboard)
         bios(0xf0);
     bios(0xf1);
-    return false;
+    return "bootloader handoff returned.";
 }
 static void show(unsigned pos, int part)
 {
@@ -426,8 +441,10 @@ void menu(void)
         } else if ((c == 'p' || c == 'P') && drives[pos].block == 512)
             part = part == 3 ? -1 : part + 1;
         else if (c == '\r' || c == '\n') {
-            if (!boot(pos, part))
-                say("Boot failed: unreadable or invalid boot image.\n");
+            const char *reason = boot(pos, part);
+            say("Boot failed: ");
+            say(reason);
+            say("\n");
         } else
             continue;
         show(pos, part);

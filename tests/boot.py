@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +36,7 @@ CASES = [
     "late-ohci",
     "ohci-queue-recovery",
     "bad",
+    "uhci-sector-error",
     "keyboard-ehci",
     "keyboard-ohci",
     "keyboard-uhci",
@@ -124,6 +126,13 @@ class Guest:
     def close(self):
         self.proc.terminate()
         self.proc.wait(timeout=5)
+
+
+def qtest_command(stream, line):
+    stream.write((line + "\n").encode())
+    reply = stream.readline().split()
+    assert reply and reply[0] == b"OK", reply
+    return int(reply[1], 0) if len(reply) == 2 else None
 
 
 def run(*args):
@@ -354,8 +363,17 @@ def main():
                 start, target, success = name, b"USB disk", b"ISOLINUX PAYLOAD OK"
                 media = usb_args("ehci", partitioned(tmp, syslinux_disk(tmp)))
                 media[1] = "ich9-usb-ehci1,id=hc"
-                media = [arg.replace("hc.0,port=1", "hc.0,port=3") for arg in media]
-                media += ["-device", "ich9-usb-uhci2,masterbus=hc.0,firstport=2"]
+                media = [arg.replace("hc.0,port=1", "hc.0,port=4") for arg in media]
+                media += [
+                    "-device", "ich9-usb-uhci2,masterbus=hc.0,firstport=2,addr=09.0",
+                    "-qtest", f"unix:{tmp}/qtest,server=on,wait=off", "-qtest-log", "/dev/null",
+                ]
+            if name == "uhci-sector-error":
+                config = tmp / "sector-error.conf"
+                config.write_text(
+                    '[inject-error]\nevent = "read_aio"\nsector = "0"\nerrno = "5"\n'
+                )
+                media = usb_args("uhci", f"blkdebug:{config}:{disk}")
             if name == "ohci-queue-recovery":
                 media = [
                     *usb_args("ohci", disk),
@@ -567,19 +585,20 @@ def main():
                     target = b"USB disk"
                 if name == "bad":
                     select_drive(guest, menu, b"USB disk")
-                    guest.wait(b"Boot failed")
+                    guest.wait(b"Signature bytes at offset 510: 00000000")
+                    guest.wait(b"Boot failed: disk sector 0 has no 55AA signature.")
+                    guest.wait(MENU)
+                if name == "uhci-sector-error":
+                    select_drive(guest, menu, b"USB disk")
+                    guest.wait(b"USB READ(10)")
+                    guest.wait(b"Boot failed: could not read disk sector 0.")
                     guest.wait(MENU)
                 if name == "ehci-halt":
                     with socket.socket(socket.AF_UNIX) as qtest:
                         qtest.settimeout(5)
                         qtest.connect(str(tmp / "qtest"))
                         with qtest.makefile("rwb", buffering=0) as stream:
-                            def command(line):
-                                stream.write((line + "\n").encode())
-                                reply = stream.readline().split()
-                                assert reply and reply[0] == b"OK", reply
-                                return int(reply[1], 0) if len(reply) == 2 else None
-
+                            command = partial(qtest_command, stream)
                             command("outl 0xcf8 0x80004010")  # BAR0 at 00:08.0
                             cap = command("inl 0xcfc") & ~15
                             op = cap + (command(f"readl {cap:#x}") & 255)
@@ -588,7 +607,7 @@ def main():
                             assert cmd & 1
                             command(f"writel {op:#x} {cmd & ~1:#x}")
                             select_drive(guest, menu, b"USB disk")
-                            guest.wait(b"Boot failed", 5)
+                            guest.wait(b"Boot failed: could not read disk sector 0.", 5)
                             command("outl 0xcf8 0x80004004")
                             assert command("inw 0xcfc") & 4 == 0
                     guest.wait(MENU)
@@ -597,7 +616,19 @@ def main():
                     assert b"USB disk EHCI" in menu
                     target = b"USB disk"
                 if name == "usb11-companion":
-                    assert b"USB disk UHCI" in menu and b"USB disk EHCI" not in menu
+                    assert b"USB disk UHCI port 2" in menu and b"USB disk EHCI" not in menu
+                    # The full-speed bus must keep sending frames while the user reads the menu.
+                    with socket.socket(socket.AF_UNIX) as qtest:
+                        qtest.settimeout(5)
+                        qtest.connect(str(tmp / "qtest"))
+                        with qtest.makefile("rwb", buffering=0) as stream:
+                            command = partial(qtest_command, stream)
+                            command("outl 0xcf8 0x80004820")  # UHCI BAR4 at 00:09.0
+                            io = command("inl 0xcfc") & ~31
+                            assert io and command(f"inw {io:#x}") & 1
+                            first = command(f"inw {io + 6:#x}")
+                            time.sleep(0.05)
+                            assert command(f"inw {io + 6:#x}") != first
                     guest.send(b"r")
                     menu = guest.wait(MENU)
                     assert b"USB disk UHCI" in menu and b"USB disk EHCI" not in menu
