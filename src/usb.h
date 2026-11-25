@@ -8,6 +8,7 @@ enum { LOW, FULL, HIGH };
 struct host {
     u32 base, root, pci_id;
     u16 pci;
+    u16 watch_ports, last_connected; /* EHCI ports eligible for a late retry */
     u8 type, ports;
     bool ready;
     /* EHCI/UHCI registers remain ours even if the host was stopped at handoff. */
@@ -47,6 +48,7 @@ bool ehci_init(struct host *);
 void ehci_stop(struct host *);
 void ehci_release_ports(struct host *);
 int ehci_port(struct host *, unsigned);
+u16 ehci_watch_sample(struct host *);
 int ehci_transfer(struct transfer *);
 bool ohci_init(struct host *);
 void ohci_stop(struct host *);

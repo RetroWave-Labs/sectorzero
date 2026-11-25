@@ -7,7 +7,9 @@ static unsigned nh, nd;
 static u8 next_address = 1;
 static u16 queued[16];
 static unsigned queue_head, queued_count;
-static bool scanned, buffered_keyboards;
+static bool scanned, buffered_keyboards, watching_ehci;
+static u32 watch_end, next_sample;
+enum { WATCH_MS = 3000, SAMPLE_MS = 100 };
 static struct {
     struct device *device;
     u8 usage;
@@ -218,6 +220,12 @@ static u32 be32(const u8 *p)
 {
     return ((u32)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
 }
+static void retry_ehci_port(struct device *d)
+{
+    if (d->h->type == EHCI)
+        d->h->watch_ports |= 1u << d->port;
+}
+
 static bool publish(struct device *d)
 {
     for (unsigned i = 0; i < drive_count; i++)
@@ -226,6 +234,7 @@ static bool publish(struct device *d)
             return true;
     u8 cmd[10] = {0x12, 0, 0, 0, 36}, info[36];
     if (!scsi(d, cmd, 6, info, sizeof info)) {
+        retry_ehci_port(d);
         if (trace_usb_scan)
             say("USB storage INQUIRY failed\n");
         return false;
@@ -262,6 +271,7 @@ static bool publish(struct device *d)
         scsi(d, cmd, 6, sense, sizeof sense);
         delay(100);
     }
+    retry_ehci_port(d);
     if (trace_usb_scan)
         say("USB storage READ CAPACITY failed\n");
     return false;
@@ -370,12 +380,13 @@ static void forget_devices(void)
     next_address = 1;
     queue_head = queued_count = 0;
 }
-void usb_scan(void)
+void usb_scan(bool watch_late)
 {
     if (!scanned)
         visit_pci(discover);
     else
         forget_devices();
+    unsigned initial_drives = drive_count;
     if (!nh)
         say("No usable PCI USB controller\n");
 #ifdef SECTORZERO_DEBUG
@@ -406,6 +417,7 @@ void usb_scan(void)
             struct host *h = hosts + i;
             if (!h->ready || (h->type != EHCI) != pass)
                 continue;
+            h->watch_ports = h->last_connected = 0;
             u16 connected = h->type == OHCI ? ohci_connected_ports(h, scanned) : 0xffff;
             for (unsigned p = 0; p < h->ports; p++) {
                 if (nd == COUNT(devices) || !(connected & (1u << p)))
@@ -422,9 +434,12 @@ void usb_scan(void)
                 d->speed = s;
                 if (enumerate(d))
                     nd++;
-                else if (trace_usb_scan) {
-                    debug_field("USB enumeration failed on port ", p + 1);
-                    say("\n");
+                else {
+                    retry_ehci_port(d);
+                    if (trace_usb_scan) {
+                        debug_field("USB enumeration failed on port ", p + 1);
+                        say("\n");
+                    }
                 }
             }
         }
@@ -434,8 +449,11 @@ void usb_scan(void)
         if ((d->storage && publish(d)) || d->keyboard)
             needed[d->h - hosts] = true;
     }
+    watching_ehci = false;
     for (unsigned i = 0; i < nh; i++) {
         struct host *h = hosts + i;
+        if (watch_late && drive_count == initial_drives && h->type == EHCI && h->ready && h->watch_ports)
+            watching_ehci = true;
         if (h->type == OHCI && h->ready && !needed[i]) {
             ohci_idle(h);
             debug_puts("OHCI idle, DMA off (suspended)\n");
@@ -445,6 +463,38 @@ void usb_scan(void)
     trace_usb_scan = false;
 #endif
     scanned = true;
+    if (watching_ehci) {
+        watch_end = deadline(WATCH_MS);
+        next_sample = deadline(SAMPLE_MS);
+    }
+}
+
+/* Called by the idle menu. Two connected samples qualify a port for one
+   rescan. Explicit R starts a new observation window. */
+bool usb_late_attach(void)
+{
+    if (!watching_ehci || !expired(next_sample))
+        return false;
+    if (expired(watch_end)) {
+        watching_ehci = false;
+        return false;
+    }
+    next_sample = deadline(SAMPLE_MS);
+    for (unsigned i = 0; i < nh; i++) {
+        struct host *h = &hosts[i];
+        if (h->type != EHCI || !h->ready || !h->watch_ports)
+            continue;
+        u16 connected = ehci_watch_sample(h);
+        if (connected & h->last_connected) {
+            watching_ehci = false;
+            debug_field("Late EHCI device on PCI ", h->pci);
+            debug_field(" port mask ", connected & h->last_connected);
+            debug_puts("\n");
+            return true;
+        }
+        h->last_connected = connected;
+    }
+    return false;
 }
 bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
 {

@@ -146,14 +146,23 @@ int ehci_port(struct host *h, unsigned p)
 {
     unsigned off = PORTSC + 4 * p;
     u32 v = reg(h, off);
+    if (trace_usb_scan) {
+        debug_field("EHCI port ", p + 1);
+        debug_field(" status ", v);
+        say("\n");
+    }
+    if (!(v & 0x2001))
+        h->watch_ports |= 1u << p;
     if (!(v & 1) || (v & 0x2000))
         return -1;
     if ((v & 0xc00) != 0x400) {
         wr(h, off, (v & ~0x2e) | 0x100);
         delay(55);
         wr(h, off, reg(h, off) & ~0x12e);
-        if (!reg_wait(h, off, 0x100, 0, 100))
+        if (!reg_wait(h, off, 0x100, 0, 100)) {
+            h->watch_ports |= 1u << p;
             return -1;
+        }
         delay(10);
         if (reg(h, off) & 4)
             return HIGH;
@@ -161,6 +170,18 @@ int ehci_port(struct host *h, unsigned p)
     wr(h, off, (reg(h, off) & ~0x2a) | 0x2000);
     return -1;
 }
+/* Reading PORTSC does not acknowledge changes or disturb a companion. */
+u16 ehci_watch_sample(struct host *h)
+{
+    u16 connected = 0;
+    for (unsigned p = 0; p < h->ports; p++) {
+        u16 bit = 1u << p;
+        if ((h->watch_ports & bit) && (reg(h, PORTSC + 4 * p) & 0x2001) == 1)
+            connected |= bit;
+    }
+    return connected;
+}
+
 /* Wait for ownership before rewriting an endpoint or recycling an in-flight
    descriptor after timeout. On failure, fence the controller's DMA. */
 static bool set_schedule(struct host *h, u32 enable, bool on)

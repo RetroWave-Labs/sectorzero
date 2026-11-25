@@ -523,6 +523,11 @@ def main():
                     "-drive",
                     f"file={disk},if=none,id=again,format=raw,readonly=on",
                 ]
+            if name == "late":
+                ide = tmp / "late-ide.img"
+                shutil.copyfile(disk, ide)
+                media += ["-drive", f"file={ide},format=raw,if=ide",
+                          "-device", "usb-kbd,bus=hc.0,port=3"]
             if name in ("resident", "disk-trace"):
                 virtual = tmp / "resident.img"
                 run(
@@ -742,7 +747,10 @@ def main():
                     menu = guest.wait(MENU)
                 if name in ("late", "late-ohci"):
                     assert b"USB disk" not in menu
-                    if name == "late-ohci":
+                    if name == "late":
+                        guest.send(b"p")
+                        assert b"partition 1" in guest.wait(MENU)
+                    else:
                         assert b"OHCI idle, DMA off" in menu
                     guest.command(
                         "device_add",
@@ -751,10 +759,13 @@ def main():
                         bus="hc.0",
                         drive="late",
                     )
-                    time.sleep(0.25)
-                    guest.send(b"r")
+                    if name == "late-ohci":
+                        time.sleep(0.25)
+                        guest.send(b"r")
                     menu = guest.wait(MENU)
                     assert b"USB disk" in menu
+                    if name == "late":
+                        assert b"> BIOS disk 00000080  partition 1" in menu
                     if name == "late-ohci":
                         assert b"OHCI port " in menu and b"USB storage last LBA " in menu
                     guest.command("device_del", id="stick")
@@ -768,11 +779,16 @@ def main():
                         guest.send(b"r")
                         guest.wait(b"OHCI watching root ports")
                         time.sleep(0.5)
+                    else:
+                        # Once the initial observation window expires, R still works.
+                        time.sleep(3.5)
                     guest.command(
                         "device_add", driver="usb-storage", bus="hc.0", port="2", drive="again"
                     )
                     if name == "late":
-                        time.sleep(0.25)
+                        time.sleep(0.4)
+                        guest.send(b"p")
+                        assert b"USB disk" not in guest.wait(MENU)
                         guest.send(b"r")
                     menu = guest.wait(MENU)
                     if name == "late-ohci":

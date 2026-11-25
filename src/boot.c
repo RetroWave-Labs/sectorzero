@@ -399,7 +399,7 @@ void menu(void)
     for (unsigned i = 0; i < 4; i++)
         find_bios(0xe0 + i, true);
     if (extended)
-        usb_scan();
+        usb_scan(true);
     else
         say("A20 unavailable. BIOS drives only.\n");
     scan_progress_end();
@@ -408,20 +408,23 @@ void menu(void)
     show(pos, part);
     for (;;) {
         int c = get_key();
-        if (!c)
+        bool late = !c && usb_late_attach();
+        if (!c && !late)
             continue;
         if (c == 'x' || c == 'X') {
             say("Rebooting...\n");
             reboot_to_firmware();
         }
-        if (c == 'r' || c == 'R') {
+        if (late || c == 'r' || c == 'R') {
             if (extended) {
                 scan_progress_begin("Rescanning USB ");
-                usb_scan();
+                usb_scan(!late);
                 scan_progress_end();
             }
-            pos = 0;
-            part = -1;
+            if (!late) {
+                pos = 0;
+                part = -1;
+            }
         } else if (!drive_count)
             continue;
         else if (c == KEY_UP) {
