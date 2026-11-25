@@ -3,6 +3,7 @@
 enum {
     TERMINATE = 1, QUEUE_HEAD = 2, DEPTH_FIRST = 4,
     RUN = 1, CONFIGURED = 0xc0, HALTED = 0x20,
+    TD_ERRORS = 0x00760000, /* NAK is a retry, not a transfer error. */
     ACTIVE = 1 << 23, SHORT_PACKET = 1 << 29, LENGTH_MASK = 0x7ff,
 };
 struct utd {
@@ -110,13 +111,22 @@ int uhci_transfer(struct transfer *t)
     start_list(io, frames);
     u32 end = deadline(t->periodic ? 12 : 1000);
     int result = 0;
+    bool stopped = false;
     for (unsigned i = 0; i < packets; i++) {
-        while ((desc[i].status & ACTIVE) && !expired(end)) {
+        while (!stopped && (desc[i].status & ACTIVE) && !expired(end)) {
         }
         u32 status = desc[i].status;
+        if ((status & ACTIVE) && !stopped) {
+            /* The device can still ACK the last IN while the HC finishes its
+               frame. Take the final TD status after DMA has stopped. */
+            if (!halt(h))
+                return -1;
+            stopped = true;
+            status = desc[i].status;
+        }
         unsigned n = (status + 1) & LENGTH_MASK;
         unsigned requested = ((desc[i].token >> 21) + 1) & LENGTH_MASK;
-        if ((status & 0x00f60000) || n > requested || (t->token != IN && n != requested)) {
+        if ((status & (ACTIVE | TD_ERRORS)) || n > requested || (t->token != IN && n != requested)) {
             result = -1;
             break;
         }
@@ -124,15 +134,11 @@ int uhci_transfer(struct transfer *t)
         if (n < requested)
             break;
     }
-    if (!halt(h))
+    if (!stopped && !halt(h))
         return -1;
 #ifdef SECTORZERO_DEBUG
-    if (t->periodic && result < 0 && packets == 1) {
-        u32 final = desc[0].status;
-        u32 errors = final & 0x00760000; /* Exclude Active and NAK. */
-        trace_hid_failure(!(final & ACTIVE) && !errors &&
-                          ((final + 1) & LENGTH_MASK) == t->len, errors);
-    }
+    if (t->periodic && packets == 1 && (stopped || result < 0))
+        trace_hid_result(stopped && result == (int)t->len, desc[0].status & TD_ERRORS);
 #endif
     start_list(io, idle_frames); /* Keep sending SOFs while waiting at either boot menu. */
     return result;

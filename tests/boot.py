@@ -44,6 +44,7 @@ CASES = [
     "keyboard-bios",
     "syslinux-usb-keyboard",
     "syslinux-keyboard-trace",
+    "syslinux-uhci-keyboard",
     "local-int16",
     "resident",
     "disk-trace",
@@ -334,7 +335,8 @@ def main():
             f.truncate(2 << 20)
         for name in cases:
             media, target, success = [], None, b"PAYLOAD READ OK"
-            syslinux_keyboard = name in ("syslinux-usb-keyboard", "syslinux-keyboard-trace")
+            uhci_keyboard = name == "syslinux-uhci-keyboard"
+            syslinux_keyboard = uhci_keyboard or name in ("syslinux-usb-keyboard", "syslinux-keyboard-trace")
             start = (
                 name if name in {"floppy", "cd", "rom", "pxe", "pxelinux"} else "linux"
             )
@@ -395,10 +397,12 @@ def main():
                     partitioned(tmp, syslinux_disk(tmp, args.openwrt)),
                 )
             if syslinux_keyboard:
+                keyhc = "piix3-usb-uhci" if uhci_keyboard else "pci-ohci,num-ports=4"
+                port = 2 if uhci_keyboard else 4
                 media = [
                     *usb_args("ehci", partitioned(tmp, syslinux_disk(tmp, prompt=True))),
-                    "-device", "pci-ohci,id=keyhc,num-ports=4",
-                    "-device", "usb-kbd,bus=keyhc.0,port=4,usb_version=1",
+                    "-device", f"{keyhc},id=keyhc",
+                    "-device", f"usb-kbd,bus=keyhc.0,port={port},usb_version=1",
                 ]
             if name == "local-int16":
                 probe = tmp / "int16.img"
@@ -500,7 +504,7 @@ def main():
                     media, target = ["-cdrom", str(iso)], b"BIOS CD-ROM"
                 success = b"ISOLINUX PAYLOAD OK"
             if name in ("disk-trace", "bad-trace", "ohci-queue-recovery", "late-ohci", "uhci-sector-error",
-                        "keyboard-ehci", "keyboard-bios", "syslinux-keyboard-trace"):
+                        "keyboard-ehci", "keyboard-bios", "syslinux-keyboard-trace", "syslinux-uhci-keyboard"):
                 start = "debug"
             guest = Guest(
                 entry(start, tmp) + media,
@@ -516,19 +520,25 @@ def main():
                     assert b"> USB disk EHCI port 1" in guest.wait(MENU)
                     guest.press("ret")
                     guest.wait(b"boot:")
-                    if name == "syslinux-keyboard-trace":
+                    if start == "debug":
                         # Tap at a steady cadence regardless of the guest's echo.
-                        for char in "aabbcc":
+                        taps = "v" * 10 if uhci_keyboard else "aabbcc"
+                        for char in taps:
                             guest.press(char)
                             time.sleep(0.4)
-                        guest.wait(b"aabbcc", 3)
+                        guest.wait(taps.encode(), 3)
                         screen = tmp / "keyboard.vga"
                         guest.command("pmemsave", val=0xb8000, size=10 * 160, filename=str(screen))
                         chars = screen.read_bytes()[::2]
-                        assert b"SZKBD OHCI P=04 EP=81" in chars, chars
-                        assert b"RAW=0000000000000000 DOWN=0000040405050606" in chars, chars
-                        assert re.search(rb"SZ16 PUT=0006 PEEK=[0-9a-f]{4} GET=0006 Q=00", chars), chars
-                        assert b"READ=1e61 1e61 3062 3062 2e63 2e63" in chars, chars
+                        controller = "UHCI" if uhci_keyboard else "OHCI"
+                        down = "19" * 8 if uhci_keyboard else "0000040405050606"
+                        read = " ".join(["2f76"] * 6) if uhci_keyboard else "1e61 1e61 3062 3062 2e63 2e63"
+                        count = len(taps)
+                        assert f"SZKBD {controller} P={port:02x} EP=81".encode() in chars, chars
+                        assert f"RAW=0000000000000000 DOWN={down}".encode() in chars, chars
+                        expected = rf"SZ16 PUT={count:04x} PEEK=[0-9a-f]{{4}} GET={count:04x} Q=00"
+                        assert re.search(expected.encode(), chars), chars
+                        assert f"READ={read}".encode() in chars, chars
                         guest.press("ctrl-u")
                     guest.press("shift-x")
                     guest.wait(b"X", 3)

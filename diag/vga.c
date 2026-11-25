@@ -223,7 +223,7 @@ void trace_hid_poll(const struct device *d, const u8 *report, int size)
         keyboard.invalid++;
 }
 
-void trace_hid_failure(bool completed_late, u32 error)
+void trace_hid_result(bool completed_late, u32 error)
 {
     if (!resident_keyboard)
         return;

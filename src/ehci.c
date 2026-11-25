@@ -253,7 +253,7 @@ int ehci_transfer(struct transfer *t)
 #ifdef SECTORZERO_DEBUG
         if (failed) {
             u32 final = td->token;
-            trace_hid_failure(!(final & (TD_ACTIVE | 0x7c | (0x7fff << 16))), final & 0x7c);
+            trace_hid_result(!(final & (TD_ACTIVE | 0x7c | (0x7fff << 16))), final & 0x7c);
         }
 #endif
     } else if (failed) {
