@@ -44,6 +44,8 @@ Ship a PXELINUX-compatible `LINUX` image, a direct PXE network bootstrap program
 
 Record emulator and physical results separately. The ECS board adds an Athlon XP to the three Geode platforms. Native UHCI boot has been verified in QEMU and on the ECS board.
 
+On the ECS K7S5A V3.1, the operator found that Plop 6 did not recognize the USB keyboard in its menu. Plop 5 accepted USB keyboard input in its menu. After booting through Plop 5, Syslinux accepted input only from the PS/2 keyboard at the `boot:` prompt.
+
 ## References
 
 Plop 5 and the standard and serial builds of Plop 6 informed the initial feature and hardware comparison. GRUB's USB drivers separate controller scheduling from mass storage. Syslinux MEMDISK and ISOLINUX provide examples of the real-mode disk interface and consumers to boot in tests. RetroLoader provides a comparison for BIOS disk access and switching between real and protected mode. [RetroLoader source reviewed](https://github.com/ages2001/RetroLoader/tree/c2456cb0b9055311020a921e11a6082b59cf0194)
