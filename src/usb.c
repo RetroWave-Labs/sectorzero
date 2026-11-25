@@ -226,6 +226,29 @@ static void retry_ehci_port(struct device *d)
         d->h->watch_ports |= 1u << d->port;
 }
 
+static void format_storage_name(char *name, const u8 *inquiry)
+{
+    /* Standard INQUIRY has two space-padded ASCII fields at bytes 8..31. */
+    static const u8 offsets[] = {8, 16, 32};
+    unsigned length = 5u + inquiry[4];
+    char *out = name;
+    for (unsigned field = 0; field + 1 < COUNT(offsets); field++) {
+        bool space = out != name;
+        for (unsigned i = offsets[field]; i < offsets[field + 1] && i < length && inquiry[i]; i++) {
+            u8 c = inquiry[i];
+            if (c <= ' ' || c > '~') {
+                space = true;
+                continue;
+            }
+            if (space && out != name)
+                *out++ = ' ';
+            *out++ = c;
+            space = false;
+        }
+    }
+    *out = 0;
+}
+
 static bool publish(struct device *d)
 {
     for (unsigned i = 0; i < drive_count; i++)
@@ -260,6 +283,7 @@ static bool publish(struct device *d)
             }
             if (size != (type == 5 ? 2048u : 512u) || last == ~0u || drive_count == COUNT(drives))
                 return false;
+            format_storage_name(d->storage_name, info);
             drives[drive_count++] = (struct drive){type == 5 ? USB_CD : USB_DISK, d - devices, size,
                                                    (u64)last + 1, false};
             return true;
@@ -578,6 +602,11 @@ void usb_location(unsigned id)
     } else
         n[0] = '0' + p;
     say(n);
+    if (d->storage_name[0]) {
+        say(" (");
+        say(d->storage_name);
+        say(")");
+    }
 }
 static u8 locks;
 extern u16 usb_shift_flags;

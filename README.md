@@ -39,6 +39,8 @@ LABEL sectorzero
 
 ## Boot targets
 
+The menu shows the controller and port for each USB drive, followed by the vendor and product name when the drive reports them.
+
 - **USB disk.** Directly attached USB Mass Storage Bulk-Only devices with 512-byte sectors. Sector Zero boots an MBR or a primary partition boot sector and serves the selected disk at BIOS drive `0x80`. Existing BIOS hard disks move up one drive number. Writes through the resident service return write-protect status.
 - **USB CD-ROM.** 2048-byte logical blocks and x86 El Torito no-emulation boot images. Sector Zero supplies the boot status and subsequent sector reads required by ISOLINUX.
 - **Local disk or CD.** Disks use BIOS EDD with a CHS fallback. A local CD needs firmware support for EDD optical reads.

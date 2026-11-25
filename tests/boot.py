@@ -30,6 +30,7 @@ CASES = [
     "lpxelinux-reboot",
     "serial-reboot",
     *CONTROLLERS,
+    "usb-names",
     "usb-cd",
     "local-cd",
     "ram",
@@ -440,6 +441,15 @@ def main():
             if name in CONTROLLERS:
                 media = usb_args(name, disk)
                 target = b"USB disk"
+            if name == "usb-names":
+                media = usb_args("ehci", disk)
+                media[-1] += ",vendor=Kingston,product=DataTraveler 3.0"
+                media += [
+                    "-drive", f"if=none,id=second,file={disk},format=raw,readonly=on",
+                    "-device", "usb-bot,bus=hc.0,port=2,id=bot2",
+                    "-device", "scsi-hd,bus=bot2.0,drive=second,vendor= ,product= ",
+                ]
+                target = b"USB disk"
             if name in ("ehci-halt", "ehci-ring"):
                 media = usb_args("ehci", disk)
                 media[1] += ",addr=08.0"
@@ -607,7 +617,8 @@ def main():
             guest = Guest(
                 entry(start, tmp) + media,
                 tmp,
-                vga=name.startswith("keyboard-") or syslinux_keyboard or name in ("disk-trace", "scan-progress"),
+                vga=(name.startswith("keyboard-") or syslinux_keyboard
+                     or name in ("disk-trace", "scan-progress", "usb-names")),
                 ps2=name in ("keyboard-bios", "hid-actions-i8042"),
                 reboot=hid_actions or network_reboot or name == "serial-reboot",
             )
@@ -639,6 +650,16 @@ def main():
                             guest.wait(MENU)
                             guest.send(b"r")
                 menu = guest.wait(MENU, 35)
+                if name == "usb-names":
+                    named = b"USB disk EHCI port 1 (Kingston DataTraveler 3.0)"
+                    unnamed = b"USB disk EHCI port 2"
+                    assert named + b"\r\n" in menu and unnamed + b"\r\n" in menu
+                    screen = tmp / "names.vga"
+                    guest.command("pmemsave", val=0xb8000, size=80 * 25 * 2, filename=str(screen))
+                    assert named in screen.read_bytes()[::2]
+                    guest.send(b"r")
+                    menu = guest.wait(MENU)
+                    assert named + b"\r\n" in menu and unnamed + b"\r\n" in menu
                 if start == "debug":
                     assert b"Scanning devices " not in menu
                 if name == "serial-reboot":

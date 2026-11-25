@@ -25,6 +25,7 @@ struct device {
     u8 iface, key_iface;
     bool storage, keyboard, atapi, buffered_keyboard;
     u8 held[6], modifiers;
+    char storage_name[8 + 1 + 16 + 1]; /* SCSI vendor, space, product and NUL */
 };
 u16 hid_bios_key(u8 usage, u8 modifiers, u8 locks);
 struct transfer {
