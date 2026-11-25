@@ -437,8 +437,8 @@ void usb_scan(void)
     for (unsigned i = 0; i < nh; i++) {
         struct host *h = hosts + i;
         if (h->type == OHCI && h->ready && !needed[i]) {
-            ohci_stop(h);
-            debug_puts("OHCI idle, DMA off\n");
+            ohci_idle(h);
+            debug_puts("OHCI idle, DMA off (suspended)\n");
         }
     }
 #ifdef SECTORZERO_DEBUG

@@ -16,6 +16,7 @@ enum {
     FRAME_NUMBER = 0x3c,
     PERIODIC_START = 0x40,
     HUB_DESC_A = 0x48,
+    HUB_STATUS = 0x50,
     PORT_BASE = 0x54,
     BIOS_OWNS = 1u << 8,
     REMOTE_WAKE_CONNECTED = 1u << 9,
@@ -32,7 +33,10 @@ enum {
     PERIODIC_LIST = 4,
     CONTROL_LIST = 16,
     BULK_LIST = 32,
+    STATE_MASK = 0xc0,
+    RESUME = 0x40,
     OPERATIONAL = 0x80,
+    SUSPEND = 0xc0,
 };
 struct ed {
     volatile u32 control, tail, head, next;
@@ -57,6 +61,7 @@ struct schedule {
     bool assigned;
 };
 static struct schedule schedules[8] ALIGN(4096);
+
 
 /* A controller can hardwire more than eight low bits of HcHCCA to zero.
    Only try addresses while it is stopped, before it may write a frame. */
@@ -97,6 +102,7 @@ static bool start_schedule(struct host *h, u32 wake, u32 fi)
         if (attempt) {
             wr(h, CONTROL, wake);
             (void)reg(h, CONTROL);
+            delay(50);
         }
         if (!set_schedule_address(h)) {
             debug_puts("OHCI HCCA address rejected\n");
@@ -121,6 +127,7 @@ static bool start_schedule(struct host *h, u32 wake, u32 fi)
             reg(h, CONTROL_HEAD) == phys(&s->control.ed) &&
             reg(h, BULK_HEAD) == phys(&s->bulk.ed)) {
             wr(h, INTERRUPT_STATUS, ~0u);
+            pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffff) | 4);
             wr(h, CONTROL, OPERATIONAL | CONTROL_LIST | BULK_LIST | wake);
             return true;
         }
@@ -153,16 +160,36 @@ bool ohci_init(struct host *h)
             return false;
         }
     }
-    /* An empty controller is parked with PCI bus mastering off between scans. */
-    pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffff) | 4);
+    control = reg(h, CONTROL);
+    u32 wake = control & REMOTE_WAKE_CONNECTED;
+    u32 state = control & STATE_MASK;
+    if (trace_usb_scan) {
+        u32 desc = reg(h, HUB_DESC_A), attached = 0;
+        for (unsigned p = 0; p < (desc & 255) && p < MAX_PORTS; p++)
+            if (reg(h, PORT_BASE + 4 * p) & CONNECTED)
+                attached |= 1u << p;
+        debug_field("OHCI entry ctl ", control);
+        debug_field(" attached ", attached);
+        debug_field(" hubdesc ", desc);
+        debug_puts("\n");
+    }
     wr(h, INTERRUPT_DISABLE, ~0u);
     u32 fi = reg(h, FRAME_INTERVAL) & 0x3fff;
     if (fi <= 210)
         fi = 11999;
-    wr(h, CONTROL, control & REMOTE_WAKE_CONNECTED);
-    (void)reg(h, CONTROL);
-    delay(50);
-    if (!start_schedule(h, control & REMOTE_WAKE_CONNECTED, fi)) {
+    /* HCR rebuilds the schedule. Only hold bus reset if we found the bus
+       already in reset. Preserve an operational bus at firmware takeover. */
+    if (state == SUSPEND || state == RESUME) {
+        if (state == SUSPEND) {
+            delay(5);
+            wr(h, CONTROL, wake | RESUME);
+            (void)reg(h, CONTROL);
+        }
+        delay(25);
+    } else if (!state) {
+        delay(50);
+    }
+    if (!start_schedule(h, wake, fi)) {
         ohci_stop(h);
         return false;
     }
@@ -174,25 +201,49 @@ bool ohci_init(struct host *h)
         ohci_stop(h);
         return false;
     }
-    wr(h, 0x50, 1 << 16);
-    for (unsigned p = 0; p < h->ports; p++)
-        wr(h, 0x54 + 4 * p, 1 << 8);
+    wr(h, HUB_STATUS, 1 << 16);
+    for (unsigned p = 0; p < h->ports; p++) {
+        unsigned off = PORT_BASE + 4 * p;
+        /* A firmware-enabled port may still answer at an old USB address. */
+        if (reg(h, off) & ENABLED)
+            wr(h, off, 1);
+        wr(h, off, 1 << 8);
+    }
+    u16 frame = reg(h, FRAME_NUMBER);
     delay(2 * (desc >> 24) + 20);
+    if ((reg(h, CONTROL) & STATE_MASK) != OPERATIONAL || (u16)reg(h, FRAME_NUMBER) == frame) {
+        debug_field("OHCI failed to start frames, ctl ", reg(h, CONTROL));
+        debug_puts("\n");
+        ohci_stop(h);
+        return false;
+    }
     return true;
 }
 
-void ohci_stop(struct host *h)
+static void quiesce(struct host *h, u32 state)
 {
     /* Even with empty ED lists, an operational HC writes the frame number to
        the HCCA every millisecond. Firmware can reuse that RAM on a warm boot. */
     wr(h, INTERRUPT_DISABLE, ~0u);
-    wr(h, CONTROL, reg(h, CONTROL) & REMOTE_WAKE_CONNECTED);
+    wr(h, CONTROL, (reg(h, CONTROL) & REMOTE_WAKE_CONNECTED) | state);
     (void)reg(h, CONTROL);
     pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffff) & ~4u);
     wr(h, HCCA, 0);
     wr(h, CONTROL_HEAD, 0);
     wr(h, BULK_HEAD, 0);
     h->ready = false;
+}
+
+void ohci_stop(struct host *h)
+{
+    quiesce(h, 0);
+}
+
+void ohci_idle(struct host *h)
+{
+    /* No frames or DMA in suspend. Devices can attach between scans without
+       spending the whole time at the menu under USB reset signaling. */
+    quiesce(h, SUSPEND);
 }
 
 u16 ohci_connected_ports(struct host *h, bool rescan)
@@ -204,6 +255,9 @@ u16 ohci_connected_ports(struct host *h, bool rescan)
     bool watch_empty = rescan || h->pci_id == PCI_ID_ZFMICRO_USB;
     if (trace_usb_scan)
         debug_puts("OHCI watching root ports\n");
+    struct schedule *s = (void *)h->root;
+    u16 first_frame = trace_usb_scan ? reg(h, FRAME_NUMBER) : 0;
+    u16 first_dma = trace_usb_scan ? s->area.frame : 0;
     u32 end = deadline(ATTACH_WINDOW_MS);
     do {
         u16 connected = 0, changed = 0;
@@ -239,11 +293,20 @@ u16 ohci_connected_ports(struct host *h, bool rescan)
         delay(POLL_MS);
     } while (true);
     if (trace_usb_scan) {
+        u16 frames = (u16)reg(h, FRAME_NUMBER) - first_frame;
+        u16 dma_frames = s->area.frame - first_dma;
         debug_field("OHCI attach first ", initial);
         debug_field(" seen ", seen);
         debug_field(" change ", changes);
         debug_field(" stable ", stable);
         debug_puts("\n");
+        if (!seen) {
+            debug_field("OHCI empty frames ", frames);
+            debug_field(" DMA frames ", dma_frames);
+            debug_field(" ctl ", reg(h, CONTROL));
+            debug_field(" hub ", reg(h, HUB_STATUS));
+            debug_puts("\n");
+        }
         for (unsigned p = 0; p < h->ports; p++) {
             debug_field("OHCI port ", p + 1);
             debug_field(" status ", reg(h, PORT_BASE + 4 * p));

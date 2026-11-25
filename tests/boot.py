@@ -697,15 +697,27 @@ def main():
                     guest.wait(b"INT16 OK")
                 if name == "ohci-queue-recovery":
                     assert target in menu
-                    bar = int(re.search(rb"OHCI PCI .* BAR0 ([0-9a-f]+)", menu)[1], 16)
+                    location = re.search(rb"OHCI PCI ([0-9a-f]+) ID \w+ BAR0 ([0-9a-f]+)", menu)
+                    bdf, bar = (int(x, 16) for x in location.groups())
                     # Hide the control list from the HC during the next port scan.
                     with socket.socket(socket.AF_UNIX) as qtest:
                         qtest.settimeout(5)
                         qtest.connect(str(tmp / "qtest"))
-                        qtest.sendall(f"writel {bar + 0x20:#x} 0\n".encode())
-                        assert qtest.makefile("rb").readline().strip() == b"OK"
-                    guest.send(b"r")
-                    failed = guest.wait(MENU)
+                        with qtest.makefile("rwb", buffering=0) as stream:
+                            def command(line):
+                                stream.write((line + "\n").encode())
+                                reply = stream.readline().split()
+                                assert reply and reply[0] == b"OK", reply
+                                return int(reply[1], 0) if len(reply) == 2 else None
+
+                            command(f"writel {bar + 0x20:#x} 0")
+                            guest.send(b"r")
+                            failed = guest.wait(MENU)
+                            # Between scans the hardware is suspended, with DMA disabled.
+                            assert command(f"readl {bar + 4:#x}") & 0xc0 == 0xc0
+                            assert command(f"readl {bar + 0x18:#x}") == 0
+                            command(f"outl 0xcf8 {0x80000004 | (bdf << 8):#x}")
+                            assert command("inw 0xcfc") & 4 == 0
                     assert b"token 00000002 cc 0000000f" in failed
                     assert b"OHCI list 00000000 expected " in failed
                     assert b"OHCI frame start " in failed and b"OHCI idle, DMA off" in failed

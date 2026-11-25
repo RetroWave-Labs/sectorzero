@@ -50,6 +50,7 @@ int ehci_port(struct host *, unsigned);
 int ehci_transfer(struct transfer *);
 bool ohci_init(struct host *);
 void ohci_stop(struct host *);
+void ohci_idle(struct host *);
 u16 ohci_connected_ports(struct host *, bool rescan);
 int ohci_port(struct host *, unsigned);
 int ohci_transfer(struct transfer *);
