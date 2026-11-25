@@ -32,6 +32,7 @@ CASES = [
     "ram",
     "partition",
     "late",
+    "late-ohci",
     "bad",
     "keyboard-ehci",
     "keyboard-ohci",
@@ -340,10 +341,11 @@ def main():
             if name == "partition":
                 media = usb_args("ehci", partitioned(tmp, syslinux_disk(tmp)))
                 target, success = b"USB disk", b"ISOLINUX PAYLOAD OK"
-            if name == "late":
+            if name in ("late", "late-ohci"):
+                controller = CONTROLLERS["ohci" if name == "late-ohci" else "ehci"]
                 media = [
                     "-device",
-                    "usb-ehci,id=hc",
+                    f"{controller},id=hc",
                     "-drive",
                     f"file={disk},if=none,id=late,format=raw,readonly=on",
                     "-drive",
@@ -430,8 +432,10 @@ def main():
             )
             try:
                 menu = guest.wait(MENU, 35)
-                if name == "late":
+                if name in ("late", "late-ohci"):
                     assert b"USB disk" not in menu
+                    if name == "late-ohci":
+                        assert b"OHCI idle, DMA off" in menu
                     guest.command(
                         "device_add",
                         driver="usb-storage",
@@ -443,10 +447,15 @@ def main():
                     guest.send(b"r")
                     menu = guest.wait(MENU)
                     assert b"USB disk" in menu
+                    if name == "late-ohci":
+                        assert b"OHCI port " in menu and b"USB storage last LBA " in menu
                     guest.command("device_del", id="stick")
                     time.sleep(0.25)
                     guest.send(b"r")
-                    assert b"USB disk" not in guest.wait(MENU)
+                    empty_menu = guest.wait(MENU)
+                    assert b"USB disk" not in empty_menu
+                    if name == "late-ohci":
+                        assert b"OHCI idle, DMA off" in empty_menu
                     guest.command(
                         "device_add", driver="usb-storage", bus="hc.0", drive="again"
                     )

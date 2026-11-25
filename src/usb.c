@@ -25,6 +25,15 @@ static void discover(u16 id, u32 cls)
     if (type != UHCI && type != OHCI && type != EHCI)
         return;
     u32 bar = pci_read(id, type == UHCI ? 0x20 : 0x10);
+    if (type == OHCI) {
+        say("OHCI PCI ");
+        hex(id);
+        say(" ID ");
+        hex(pci_read(id, 0));
+        say(" BAR0 ");
+        hex(bar);
+        say("\n");
+    }
     if (!bar || bar == ~0u)
         return;
     if (type == UHCI ? !(bar & 1) : (bar & 1))
@@ -39,7 +48,9 @@ static void discover(u16 id, u32 cls)
     h->pci = id;
     h->pci_id = pci_read(id, 0);
     h->base = base;
-    pci_write(id, 4, (pci_read(id, 4) & 0xffff) | 4 | (type == UHCI ? 1 : 2));
+    /* OHCI enables its DMA after the firmware ownership handshake. */
+    u32 command = type == OHCI ? 2 : type == UHCI ? 5 : 6;
+    pci_write(id, 4, (pci_read(id, 4) & 0xffff) | command);
 }
 static int transfer(struct device *d, struct pipe *p, unsigned token, void *buf, unsigned len,
                     bool periodic)
@@ -76,13 +87,23 @@ static int control(struct device *d, u8 type, u8 req, u16 value, u16 index, void
     struct setup s = {type, req, value, index, len};
     d->ctrl.toggle = 0;
     if (transfer(d, &d->ctrl, SETUP, &s, 8, false) != 8)
-        return -1;
+        goto failed;
     d->ctrl.toggle = 1;
     int n = len ? transfer(d, &d->ctrl, (type & 128) ? IN : OUT, buf, len, false) : 0;
     if (n < 0)
-        return -1;
+        goto failed;
     d->ctrl.toggle = 1;
-    return transfer(d, &d->ctrl, (type & 128) ? OUT : IN, 0, 0, false) < 0 ? -1 : n;
+    if (transfer(d, &d->ctrl, (type & 128) ? OUT : IN, 0, 0, false) >= 0)
+        return n;
+failed:
+    if (d->h->trace_scan) {
+        say("USB control failed, request ");
+        hex(req);
+        say(" value ");
+        hex(value);
+        say("\n");
+    }
+    return -1;
 }
 struct cbw {
     u32 sig, tag, len;
@@ -138,17 +159,33 @@ static bool publish(struct device *d)
             drives[i].id == (unsigned)(d - devices))
             return true;
     u8 cmd[10] = {0x12, 0, 0, 0, 36}, info[36];
-    if (!scsi(d, cmd, 6, info, sizeof info))
+    if (!scsi(d, cmd, 6, info, sizeof info)) {
+        if (d->h->trace_scan)
+            say("USB storage INQUIRY failed\n");
         return false;
+    }
     unsigned type = info[0] & 31;
-    if (type != 0 && type != 5)
+    if (type != 0 && type != 5) {
+        if (d->h->trace_scan) {
+            say("Unsupported SCSI device type ");
+            hex(type);
+            say("\n");
+        }
         return false;
+    }
     u8 capacity[8];
     for (unsigned retry = 0; retry < 5; retry++) {
         memset(cmd, 0, sizeof cmd);
         cmd[0] = 0x25;
         if (scsi(d, cmd, 10, capacity, 8)) {
             u32 size = be32(capacity + 4), last = be32(capacity);
+            if (d->h->trace_scan) {
+                say("USB storage last LBA ");
+                hex(last);
+                say(" block bytes ");
+                hex(size);
+                say("\n");
+            }
             if (size != (type == 5 ? 2048u : 512u) || last == ~0u || drive_count == COUNT(drives))
                 return false;
             drives[drive_count++] = (struct drive){type == 5 ? USB_CD : USB_DISK, d - devices, size,
@@ -162,6 +199,8 @@ static bool publish(struct device *d)
         scsi(d, cmd, 6, sense, sizeof sense);
         delay(100);
     }
+    if (d->h->trace_scan)
+        say("USB storage READ CAPACITY failed\n");
     return false;
 }
 static bool enumerate(struct device *d)
@@ -189,6 +228,11 @@ static bool enumerate(struct device *d)
         if (p[0] < 2 || i + p[0] > size)
             return false;
         if (p[1] == 4 && p[0] >= 9) {
+            if (d->h->trace_scan) {
+                say("USB interface class/subclass/protocol ");
+                hex(((u32)p[5] << 16) | (p[6] << 8) | p[7]);
+                say("\n");
+            }
             role = 0;
             if (!p[3] && p[5] == 8 && p[7] == 0x50 && (p[6] == 6 || p[6] == 2 || p[6] == 5)) {
                 role = 1;
@@ -252,22 +296,27 @@ static void forget_devices(void)
 }
 void usb_scan(void)
 {
-    if (!scanned) {
+    if (!scanned)
         visit_pci(discover);
-        for (unsigned pass = 0; pass < 2; pass++)
-            for (unsigned i = 0; i < nh; i++) {
-                struct host *h = hosts + i;
-                if ((h->type != EHCI) != pass)
-                    continue;
-                h->ready = h->type == EHCI   ? ehci_init(h)
-                           : h->type == OHCI ? ohci_init(h)
-                                             : uhci_init(h);
-                say(h->type == EHCI ? "EHCI" : h->type == OHCI ? "OHCI" : "UHCI");
-                say(h->ready ? " ready\n" : " unavailable\n");
-            }
-        scanned = true;
-    } else
+    else
         forget_devices();
+    if (!nh)
+        say("No usable PCI USB controller\n");
+    for (unsigned i = 0; i < nh; i++)
+        hosts[i].trace_scan =
+            hosts[i].type == OHCI && (scanned || hosts[i].pci_id == PCI_ID_ZFMICRO_USB);
+    for (unsigned pass = 0; pass < 2; pass++)
+        for (unsigned i = 0; i < nh; i++) {
+            struct host *h = hosts + i;
+            if ((h->type != EHCI) != pass || (scanned && (h->ready || h->type != OHCI)))
+                continue;
+            h->ready = h->type == EHCI   ? ehci_init(h)
+                       : h->type == OHCI ? ohci_init(h)
+                                         : uhci_init(h);
+            say(h->type == EHCI ? "EHCI" : h->type == OHCI ? "OHCI" : "UHCI");
+            say(h->ready ? " ready\n" : " unavailable\n");
+        }
+    scanned = true;
     delay(100);
     for (unsigned pass = 0; pass < 2; pass++)
         for (unsigned i = 0; i < nh; i++) {
@@ -289,11 +338,27 @@ void usb_scan(void)
                 d->speed = s;
                 if (enumerate(d))
                     nd++;
+                else if (h->trace_scan) {
+                    say("USB enumeration failed on port ");
+                    hex(p + 1);
+                    say("\n");
+                }
             }
         }
-    for (unsigned i = 0; i < nd; i++)
-        if (devices[i].storage)
-            publish(devices + i);
+    bool needed[COUNT(hosts)] = {false};
+    for (unsigned i = 0; i < nd; i++) {
+        struct device *d = devices + i;
+        if ((d->storage && publish(d)) || d->keyboard)
+            needed[d->h - hosts] = true;
+    }
+    for (unsigned i = 0; i < nh; i++) {
+        struct host *h = hosts + i;
+        if (h->type == OHCI && h->ready && !needed[i]) {
+            ohci_stop(h);
+            say("OHCI idle, DMA off\n");
+        }
+        h->trace_scan = false;
+    }
 }
 bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
 {
@@ -320,9 +385,10 @@ void usb_finish(int keep_device)
         if (h->type == EHCI) {
             wr(h, 0, 0);
             reg_wait(h, 4, 1 << 12, 1 << 12, 100);
-        } else if (h->type == OHCI)
-            wr(h, 4, 0);
-        else
+        } else if (h->type == OHCI) {
+            ohci_stop(h);
+            continue;
+        } else
             outw(h->base, 0);
         pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffff) & ~4u);
     }

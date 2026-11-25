@@ -1,13 +1,14 @@
 #pragma once
 #include "core.h"
 enum { UHCI = 0, OHCI = 0x10, EHCI = 0x20 };
+#define PCI_ID_ZFMICRO_USB 0xa0f80e11u
 enum { OUT, IN, SETUP };
 enum { LOW, FULL, HIGH };
 struct host {
     u32 base, root, pci_id;
     u16 pci;
     u8 type, ports;
-    bool ready;
+    bool ready, trace_scan;
 };
 struct pipe {
     u8 ep, toggle;
@@ -44,6 +45,7 @@ bool ehci_init(struct host *);
 int ehci_port(struct host *, unsigned);
 int ehci_transfer(struct transfer *);
 bool ohci_init(struct host *);
+void ohci_stop(struct host *);
 int ohci_port(struct host *, unsigned);
 int ohci_transfer(struct transfer *);
 bool uhci_init(struct host *);
