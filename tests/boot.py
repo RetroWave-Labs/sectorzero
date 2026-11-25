@@ -481,12 +481,20 @@ def main():
                     assert b"USB disk" not in empty_menu
                     if name == "late-ohci":
                         assert b"OHCI idle, DMA off" in empty_menu
+                        # Attach on another port after the empty HC has already restarted.
+                        guest.send(b"r")
+                        guest.wait(b"OHCI watching root ports")
+                        time.sleep(0.5)
                     guest.command(
-                        "device_add", driver="usb-storage", bus="hc.0", drive="again"
+                        "device_add", driver="usb-storage", bus="hc.0", port="2", drive="again"
                     )
-                    time.sleep(0.25)
-                    guest.send(b"r")
+                    if name == "late":
+                        time.sleep(0.25)
+                        guest.send(b"r")
                     menu = guest.wait(MENU)
+                    if name == "late-ohci":
+                        assert b"first 00000000 seen 00000002 change 00000002 stable 00000002" in menu
+                        assert b"USB disk OHCI port 2" in menu
                     target = b"USB disk"
                 if name == "bad":
                     select_drive(guest, menu, b"USB disk")

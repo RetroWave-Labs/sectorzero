@@ -316,15 +316,15 @@ void usb_scan(void)
             say(h->type == EHCI ? "EHCI" : h->type == OHCI ? "OHCI" : "UHCI");
             say(h->ready ? " ready\n" : " unavailable\n");
         }
-    scanned = true;
     delay(100);
     for (unsigned pass = 0; pass < 2; pass++)
         for (unsigned i = 0; i < nh; i++) {
             struct host *h = hosts + i;
             if (!h->ready || (h->type != EHCI) != pass)
                 continue;
+            u16 connected = h->type == OHCI ? ohci_connected_ports(h, scanned) : 0xffff;
             for (unsigned p = 0; p < h->ports; p++) {
-                if (nd == COUNT(devices))
+                if (nd == COUNT(devices) || !(connected & (1u << p)))
                     continue;
                 int s = h->type == EHCI   ? ehci_port(h, p)
                         : h->type == OHCI ? ohci_port(h, p)
@@ -359,6 +359,7 @@ void usb_scan(void)
         }
         h->trace_scan = false;
     }
+    scanned = true;
 }
 bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
 {

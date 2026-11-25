@@ -22,7 +22,12 @@ enum {
     CONNECTED = 1,
     ENABLED = 2,
     RESETTING = 1u << 4,
+    CONNECT_CHANGED = 1u << 16,
     RESET_CHANGED = 1u << 20,
+    MAX_PORTS = 15,
+    POLL_MS = 25,
+    STABLE_MS = 100,
+    ATTACH_WINDOW_MS = 2000,
     PERIODIC_LIST = 4,
     CONTROL_LIST = 16,
     BULK_LIST = 32,
@@ -167,7 +172,7 @@ bool ohci_init(struct host *h)
     }
     u32 desc = reg(h, HUB_DESC_A);
     h->ports = desc & 255;
-    if (!h->ports || h->ports > 15) {
+    if (!h->ports || h->ports > MAX_PORTS) {
         say("OHCI invalid root hub descriptor ");
         hex(desc);
         say("\n");
@@ -194,18 +199,75 @@ void ohci_stop(struct host *h)
     wr(h, BULK_HEAD, 0);
     h->ready = false;
 }
+static void field(const char *label, u32 value)
+{
+    say(label);
+    hex(value);
+}
+
+u16 ohci_connected_ports(struct host *h, bool rescan)
+{
+    u8 stable_samples[MAX_PORTS] = {0};
+    u16 all = (1u << h->ports) - 1;
+    u16 previous = 0, initial = 0, seen = 0, changes = 0, stable;
+    bool first = true;
+    bool watch_empty = rescan || h->pci_id == PCI_ID_ZFMICRO_USB;
+    if (h->trace_scan)
+        say("OHCI watching root ports\n");
+    u32 end = deadline(ATTACH_WINDOW_MS);
+    do {
+        u16 connected = 0, changed = 0;
+        stable = 0;
+        for (unsigned p = 0; p < h->ports; p++) {
+            unsigned off = PORT_BASE + 4 * p;
+            u32 status = reg(h, off);
+            u16 bit = 1u << p;
+            if (status & CONNECT_CHANGED) {
+                changed |= bit;
+                wr(h, off, CONNECT_CHANGED);
+            }
+            if (status & CONNECTED)
+                connected |= bit;
+            if (!(connected & bit) || !(previous & bit) || (changed & bit))
+                stable_samples[p] = 0;
+            else if (stable_samples[p] < STABLE_MS / POLL_MS)
+                stable_samples[p]++;
+            if (stable_samples[p] == STABLE_MS / POLL_MS)
+                stable |= bit;
+        }
+        if (first) {
+            initial = connected;
+            first = false;
+        } else {
+            /* The first sample may carry a latched event from before this scan. */
+            changes |= changed | (previous ^ connected);
+        }
+        seen |= connected;
+        previous = connected;
+        if (stable == all || (!watch_empty && stable && stable == connected) || expired(end))
+            break;
+        delay(POLL_MS);
+    } while (true);
+    if (h->trace_scan) {
+        field("OHCI attach first ", initial);
+        field(" seen ", seen);
+        field(" change ", changes);
+        field(" stable ", stable);
+        say("\n");
+        for (unsigned p = 0; p < h->ports; p++) {
+            field("OHCI port ", p + 1);
+            field(" status ", reg(h, PORT_BASE + 4 * p));
+            say("\n");
+        }
+    }
+    return stable;
+}
+
 int ohci_port(struct host *h, unsigned p)
 {
     unsigned off = PORT_BASE + 4 * p;
     u32 status = reg(h, off);
-    if (h->trace_scan) {
-        say("OHCI port ");
-        hex(p + 1);
-        say(" status ");
-        hex(status);
-        say("\n");
-    }
-    if (!(status & CONNECTED))
+    if (!(status & CONNECTED) || (status & CONNECT_CHANGED))
         return -1;
     /* Hardware ends each reset pulse itself. Root ports need a 50 ms reset
        window; a stale PRSC from firmware must not count as its completion. */
@@ -238,12 +300,6 @@ failed:
 struct queue_trace {
     u32 ctl, cmd, irq, pci, list, current, head, tail, flags, frame, ram_frame, port;
 };
-
-static void field(const char *label, u32 value)
-{
-    say(label);
-    hex(value);
-}
 
 static void report_failure(struct transfer *t, struct queue *q, const struct queue_trace *d,
                            unsigned first_frame)
