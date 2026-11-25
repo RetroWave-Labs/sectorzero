@@ -25,6 +25,9 @@ setup:
     mov [es:8],eax
     jmp 0x1000:0
 times 2560-($-$$) db 0
-body: incbin "build/sectorzero.bin"
+%ifndef CORE_FILE
+%define CORE_FILE "build/sectorzero.bin"
+%endif
+body: incbin CORE_FILE
 body_end:
 align 16,db 0

@@ -46,6 +46,10 @@ LABEL sectorzero
 
 The native drivers support EHCI, OHCI, UHCI, and directly attached HID boot keyboards. Use ports on the PC for both storage and keyboard. External hubs, xHCI, UEFI, El Torito floppy/hard-disk emulation, and disks that require SCSI READ CAPACITY(16) are outside this version. The read-only setting applies while using Sector Zero's BIOS interface. An OS with its own disk driver controls subsequent access.
 
+## Disk diagnostics on VGA
+
+Build `build/sectorzero-trace.lkrn` with `make build/sectorzero-trace.lkrn` and load it through the same PXELINUX entry. In 80-column BIOS text mode it writes the current resident disk read to the top of the active video page. `SZ13` shows the request number, BIOS function, LBA, sector count and destination. `READ` means the read has started, and `DONE` means the sectors were copied to the caller. `SZHC` shows the EHCI transfer phase, endpoint, length, qTD token and controller status. `SZERR` retains the first transfer or read failure across retries. All numbers are hexadecimal.
+
 ## Verification
 
 `make test` runs the QEMU/SeaBIOS suite with disposable media. The tests also need QEMU for x86, mtools, and the BIOS files from the Debian Syslinux, PXELINUX, and ISOLINUX packages. To boot an actual OpenWrt kernel through PXE → USB → MBR → Syslinux, run:

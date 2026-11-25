@@ -42,6 +42,7 @@ CASES = [
     "syslinux-usb-keyboard",
     "local-int16",
     "resident",
+    "disk-trace",
     "companion",
     "read-retry",
 ]
@@ -130,6 +131,9 @@ def run(*args):
 
 
 def entry(kind, tmp):
+    if kind == "disk-trace":
+        run("make", "-s", "build/sectorzero-trace.lkrn")
+        return ["-kernel", str(BUILD / "sectorzero-trace.lkrn")]
     if kind == "chs":
         core = tmp / "noedd.bin"
         floppy = tmp / "noedd.img"
@@ -382,7 +386,9 @@ def main():
                     "-drive",
                     f"file={disk},if=none,id=again,format=raw,readonly=on",
                 ]
-            if name == "resident":
+            if name in ("resident", "disk-trace"):
+                if name == "disk-trace":
+                    start = name
                 virtual = tmp / "resident.img"
                 run(
                     "nasm",
@@ -458,7 +464,7 @@ def main():
             guest = Guest(
                 entry(start, tmp) + media,
                 tmp,
-                vga=name.startswith("keyboard-") or name == "syslinux-usb-keyboard",
+                vga=name.startswith("keyboard-") or name in ("syslinux-usb-keyboard", "disk-trace"),
                 ps2=name == "keyboard-bios",
             )
             try:
@@ -569,6 +575,15 @@ def main():
                     if target.startswith((b"USB", b"RAM")):
                         guest.wait(b"first INT 13h read")
                     guest.wait(success, 80)
+                    if name == "disk-trace":
+                        screen = tmp / "trace.vga"
+                        guest.command("pmemsave", val=0xb8000, size=3 * 160, filename=str(screen))
+                        chars = screen.read_bytes()[::2]
+                        assert chars.startswith(b"SZ13 DONE")
+                        assert b"LBA=0000000000000001 N=0001 DST=00007000" in chars[:80]
+                        assert chars[80:].startswith(b"SZHC DONE")
+                        assert chars[160:].startswith(b"SZERR ERROR")
+                        assert b"LBA=0000000000100000" in chars[160:]
                     if name == "openwrt":
                         guest.wait(b"init: - preinit -", 60)
                 print("PASS", name, flush=True)

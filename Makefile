@@ -5,6 +5,7 @@ CFLAGS = -m32 -march=i486 -Os -std=gnu11 -ffreestanding -fPIE -fvisibility=hidde
 PCI_VENDOR ?= 0x1234
 PCI_DEVICE ?= 0x1111
 OBJECTS = $(patsubst src/%.c,build/%.o,$(wildcard src/*.c))
+TRACE_OBJECTS = $(filter-out build/boot.o build/ehci.o,$(OBJECTS)) build/trace/boot.o build/trace/ehci.o build/trace/vga.o
 
 .PHONY: all test clean FORCE
 all: build/sectorzero.lkrn build/sectorzero.pxe build/sectorzero.img build/sectorzero.iso build/sectorzero.rom
@@ -21,6 +22,18 @@ build/sectorzero.bin: build/sectorzero.elf
 	objcopy -O binary $< $@
 build/sectorzero.lkrn: boot/linux.asm build/sectorzero.bin
 	$(NASM) -f bin -o $@ $<
+build/trace:
+	mkdir -p $@
+build/trace/%.o: src/%.c | build/trace
+	$(CC) $(CFLAGS) -DDISK_TRACE -c -o $@ $<
+build/trace/vga.o: diag/vga.c | build/trace
+	$(CC) $(CFLAGS) -DDISK_TRACE -Isrc -c -o $@ $<
+build/trace/sectorzero.elf: build/entry.o $(TRACE_OBJECTS) core.ld
+	$(LD) -m elf_i386 -static --no-relax -z noexecstack -T core.ld -o $@ $(filter %.o,$^)
+build/trace/sectorzero.bin: build/trace/sectorzero.elf
+	objcopy -O binary $< $@
+build/sectorzero-trace.lkrn: boot/linux.asm build/trace/sectorzero.bin
+	$(NASM) -DCORE_FILE='"build/trace/sectorzero.bin"' -f bin -o $@ $<
 build/sectorzero.img: boot/floppy.asm build/sectorzero.bin
 	$(NASM) -f bin -o $@ $<
 build/sectorzero.pxe: boot/pxe.asm | build
@@ -37,4 +50,4 @@ test: all
 	python3 tests/boot.py
 clean:
 	$(RM) -r build
--include $(OBJECTS:.o=.d)
+-include $(OBJECTS:.o=.d) $(wildcard build/trace/*.d)

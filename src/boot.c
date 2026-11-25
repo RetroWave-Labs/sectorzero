@@ -1,4 +1,5 @@
 #include "core.h"
+#include "disktrace.h"
 
 struct drive drives[32];
 unsigned drive_count;
@@ -136,16 +137,23 @@ static u32 cylinders(void)
 }
 static bool resident_read(u64 lba, unsigned n, void *p)
 {
-    if (!n || n > 127 || lba > 0xffffffffu)
+    trace_read(regs.a >> 8, lba, n, phys(p));
+    if (!n || n > 127 || lba > 0xffffffffu) {
+        trace_result("RANGE", true);
         return false;
+    }
     u64 end = (u64)phys(p) + n * selected.block;
-    if (end > 0x100000000ull || (phys(p) < phys(resident_end) && end > resident_base))
+    if (end > 0x100000000ull || (phys(p) < phys(resident_end) && end > resident_base)) {
+        trace_result("RANGE", true);
         return false;
+    }
     if (first_read) {
         serial("Sector Zero: first INT 13h read\n");
         first_read = false;
     }
-    return read_blocks(&selected, lba, n, p);
+    bool ok = read_blocks(&selected, lba, n, p);
+    trace_result(ok ? "DONE" : "ERROR", !ok);
+    return ok;
 }
 void service(void)
 {
@@ -373,6 +381,9 @@ void menu(void)
     timer_init();
     console_init();
     say("\nSector Zero starting\n");
+#ifdef DISK_TRACE
+    say("VGA disk trace enabled\n");
+#endif
     bool extended = enable_a20();
     if (extended && ram_start >= 0x100000 && ram_bytes >= 512 && ram_start + ram_bytes >= ram_start)
         drives[drive_count++] = (struct drive){RAM_DISK, 0, 512, ram_bytes / 512, false};

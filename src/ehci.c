@@ -1,4 +1,5 @@
 #include "usb.h"
+#include "disktrace.h"
 struct qtd {
     volatile u32 next, alt, token, page[5];
 } ALIGN(32);
@@ -89,16 +90,22 @@ int ehci_transfer(struct transfer *t)
         wr(h, 0x18, phys(&qh));
     barrier();
     wr(h, 0, reg(h, 0) | sched);
+    trace_ehci("WAIT", t, td.token, false);
     u32 end = deadline(t->periodic ? 12 : 1000);
     while ((td.token & 0x80) && !expired(end)) {
     }
+    trace_ehci("STOP", t, td.token, (td.token & 0xfc) != 0);
     wr(h, 0, reg(h, 0) & ~sched);
     if (!reg_wait(h, 4, sched << 10, 0, 100)) {
+        trace_ehci("STUCK", t, td.token, true);
         wr(h, 0, 0);
         h->ready = false;
         return -1;
     }
-    if (td.token & 0xfc)
+    if (td.token & 0xfc) {
+        trace_ehci("ERROR", t, td.token, true);
         return -1;
+    }
+    trace_ehci("DONE", t, td.token, false);
     return t->len - ((td.token >> 16) & 0x7fff);
 }
