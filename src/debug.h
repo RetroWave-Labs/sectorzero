@@ -8,7 +8,7 @@ void usb_report_read_error(void);
 static inline void debug_field(const char *label, u32 value)
 {
     say(label);
-    hex(value);
+    hex(value, 8);
 }
 struct device;
 struct transfer;

@@ -258,14 +258,16 @@ void say(const char *s)
 #endif
     console_write(s);
 }
-void hex(u32 n)
+void hex(u32 n, unsigned digits)
 {
     char buf[9];
-    for (int i = 7; i >= 0; i--) {
-        buf[i] = "0123456789abcdef"[n & 15];
+    if (digits > 8)
+        digits = 8;
+    buf[digits] = 0;
+    while (digits) {
+        buf[--digits] = "0123456789abcdef"[n & 15];
         n >>= 4;
     }
-    buf[8] = 0;
     say(buf);
 }
 _Noreturn void reboot_to_firmware(void)

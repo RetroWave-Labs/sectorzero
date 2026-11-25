@@ -351,25 +351,20 @@ static void show_drive(unsigned i, bool selected, int part)
     const struct drive *d = drives + i;
     switch (d->kind) {
     case USB_DISK:
-        say("USB disk");
-        break;
     case USB_CD:
-        say("USB CD-ROM");
+        say("USB : ");
+        usb_menu_label(d->id, d->kind == USB_CD);
         break;
     case RAM_DISK:
-        say("RAM disk");
+        say("RAM : Disk");
         break;
     case BIOS_DISK:
-        say("BIOS disk");
+    case BIOS_CD:
+        say(d->kind == BIOS_CD ? "BIOS: CD-ROM [0x" : "BIOS: Disk [0x");
+        hex(d->id, 2);
+        say("]");
         break;
-    default:
-        say("BIOS CD-ROM");
     }
-    say(" ");
-    if (d->kind == USB_CD || d->kind == USB_DISK)
-        usb_location(d->id);
-    else if (d->kind != RAM_DISK)
-        hex(d->id);
     if (selected && part >= 0) {
         char name[] = "  partition 1";
         name[12] += (char)part;

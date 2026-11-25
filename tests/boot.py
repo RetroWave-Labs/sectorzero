@@ -317,12 +317,13 @@ def isolinux_cd(tmp):
 
 
 def select_drive(guest, menu, target):
-    choices = re.findall(
-        rb"^[ >]+((?:USB|BIOS|RAM) (?:disk|CD-ROM)) ", menu, re.MULTILINE
-    )
-    if target not in choices:
+    choices = re.findall(rb"^ [ >] ((?:USB |BIOS|RAM ): [^\r\n]+)", menu, re.MULTILINE)
+    for index, label in enumerate(choices, 1):
+        if label.startswith(target):
+            guest.send(str(index).encode())
+            break
+    else:
         raise AssertionError(f"{target!r} missing from {menu!r}")
-    guest.send(str(choices.index(target) + 1).encode())
     guest.wait(MENU)
     guest.send(b"\r")
 
@@ -336,11 +337,12 @@ def launch_from_network_menu(guest):
 
 
 def boot_usb_prompt(guest, menu):
-    assert b"USB disk EHCI port 1" in menu
-    target = b"> USB disk EHCI port 1"
-    if target not in menu:
+    target = re.search(rb"^ [ >] (USB : [^\r\n]+ \[EHCI port 1\])\r?$", menu, re.MULTILINE)
+    assert target, menu
+    selected = b" > " + target[1]
+    if selected not in menu:
         guest.press("down")
-        assert target in guest.wait(MENU)
+        assert selected in guest.wait(MENU)
     guest.press("ret")
     guest.wait(b"boot:")
 
@@ -358,7 +360,7 @@ def check_hid_actions(guest):
     guest.press("ctrl-alt-delete")
     guest.wait(b"Sector Zero starting")
     menu = guest.wait(MENU)
-    select_drive(guest, menu, b"USB disk")
+    select_drive(guest, menu, b"USB : ")
     guest.wait(b"boot:")
     guest.key_event("v", True)
     guest.wait(b"v")
@@ -376,18 +378,18 @@ def check_hid_actions(guest):
     assert guest.wait(b"k") == b"", "character repeated after release"
     guest.press("ctrl_r-alt_r-kp_decimal")
     guest.wait(b"Sector Zero starting")
-    assert b"USB disk" in guest.wait(MENU)
+    assert b"USB : " in guest.wait(MENU)
     guest.key_event("down", True)
     guest.wait(MENU)
     guest.wait(MENU, 2)
     guest.command("device_del", id="typing_kbd")
     time.sleep(0.3)
     guest.send(b"1")
-    guest.wait(b"> BIOS disk")
+    guest.wait(b"> BIOS: Disk")
     guest.wait(MENU)
     time.sleep(0.35)
     guest.send(b"2")
-    assert b"> USB disk" in guest.wait(MENU), "repeat continued after unplug"
+    assert b"> USB : " in guest.wait(MENU), "repeat continued after unplug"
 
 
 def main():
@@ -423,7 +425,7 @@ def main():
             )
             if name == "local":
                 media = ["-drive", f"file={disk},format=raw,if=ide"]
-                target = b"BIOS disk"
+                target = b"BIOS: Disk"
             if name == "serial-menu":
                 second = tmp / "second.img"
                 shutil.copyfile(disk, second)
@@ -442,11 +444,11 @@ def main():
                 )
                 with legacy.open("ab") as f:
                     f.truncate(2 << 20)
-                start, target = "chs", b"BIOS disk"
+                start, target = "chs", b"BIOS: Disk"
                 media = ["-drive", f"file={legacy},format=raw,if=ide"]
             if name in CONTROLLERS:
                 media = usb_args(name, disk)
-                target = b"USB disk"
+                target = b"USB : "
             if name == "usb-names":
                 media = usb_args("ehci", disk)
                 media[-1] += ",vendor=Kingston,product=DataTraveler 3.0"
@@ -455,16 +457,15 @@ def main():
                     "-device", "usb-bot,bus=hc.0,port=2,id=bot2",
                     "-device", "scsi-hd,bus=bot2.0,drive=second,vendor= ,product= ",
                 ]
-                target = b"USB disk"
             if name in ("ehci-halt", "ehci-ring"):
                 media = usb_args("ehci", disk)
                 media[1] += ",addr=08.0"
                 media += ["-qtest", f"unix:{tmp}/qtest,server=on,wait=off", "-qtest-log", "/dev/null"]
             if name == "ehci-ring":
-                target = b"USB disk"
+                target = b"USB : "
                 media += ["-device", "usb-ehci,id=other,addr=09.0"]
             if name == "usb11-companion":
-                start, target, success = name, b"USB disk", b"ISOLINUX PAYLOAD OK"
+                start, target, success = name, b"USB : ", b"ISOLINUX PAYLOAD OK"
                 media = usb_args("ehci", partitioned(tmp, syslinux_disk(tmp)))
                 media[1] = "ich9-usb-ehci1,id=hc"
                 media = [arg.replace("hc.0,port=1", "hc.0,port=4") for arg in media]
@@ -484,9 +485,9 @@ def main():
                     "-qtest", f"unix:{tmp}/qtest,server=on,wait=off",
                     "-qtest-log", "/dev/null",
                 ]
-                target = b"USB disk"
+                target = b"USB : "
             if name == "openwrt":
-                start, target, success = "pxe", b"USB disk", b"Linux version"
+                start, target, success = "pxe", b"USB : ", b"Linux version"
                 media = usb_args(
                     args.openwrt_controller,
                     partitioned(tmp, syslinux_disk(tmp, args.openwrt)),
@@ -523,10 +524,10 @@ def main():
                 ]
             if name == "ram":
                 media = ["-initrd", str(syslinux_disk(tmp))]
-                target, success = b"RAM disk", b"ISOLINUX PAYLOAD OK"
+                target, success = b"RAM : Disk", b"ISOLINUX PAYLOAD OK"
             if name == "partition":
                 media = usb_args("ehci", partitioned(tmp, syslinux_disk(tmp)))
-                target, success = b"USB disk", b"ISOLINUX PAYLOAD OK"
+                target, success = b"USB : ", b"ISOLINUX PAYLOAD OK"
             if name == "scan-progress":
                 media = ["-device", "pci-ohci"]
             if name in ("late", "late-ohci"):
@@ -567,7 +568,7 @@ def main():
                     f"file={existing},format=raw,if=ide",
                     *usb_args("ehci", virtual),
                 ]
-                target = b"USB disk"
+                target = b"USB : "
             if name in ("bad", "bad-trace"):
                 bad = tmp / "bad.img"
                 bad.write_bytes(bytes(512 * 64))
@@ -593,7 +594,7 @@ def main():
                 )
                 media, target = (
                     usb_args("ehci", f"blkdebug:{config}:{image}"),
-                    b"USB disk",
+                    b"USB : ",
                 )
             if name.startswith("keyboard-") and name != "keyboard-bios":
                 hc = name.split("-")[1]
@@ -613,9 +614,9 @@ def main():
             if name in ("usb-cd", "local-cd"):
                 iso = isolinux_cd(tmp)
                 if name == "usb-cd":
-                    media, target = usb_args("ehci", iso, True), b"USB CD-ROM"
+                    media, target = usb_args("ehci", iso, True), b"USB : CD-ROM "
                 else:
-                    media, target = ["-cdrom", str(iso)], b"BIOS CD-ROM"
+                    media, target = ["-cdrom", str(iso)], b"BIOS: CD-ROM [0xe0]"
                 success = b"ISOLINUX PAYLOAD OK"
             if name in ("disk-trace", "bad-trace", "ohci-queue-recovery", "late-ohci", "uhci-sector-error",
                         "keyboard-ehci", "keyboard-bios", "syslinux-keyboard-trace", "syslinux-uhci-keyboard"):
@@ -657,7 +658,7 @@ def main():
                             guest.send(b"r")
                 menu = guest.wait(MENU, 35)
                 if name == "serial-menu":
-                    assert b" > BIOS disk 00000080\r\n   BIOS disk 00000081" in menu
+                    assert b" > BIOS: Disk [0x80]\r\n   BIOS: Disk [0x81]" in menu
                     for key, drive, partition in [
                         (b"\x1b[A", 0x81, False), (b"p", 0x81, True),
                         (b"\x1bOB", 0x80, False), (b"\x1b[B", 0x81, False),
@@ -665,7 +666,7 @@ def main():
                     ]:
                         guest.send(key)
                         update = guest.wait(MENU)
-                        row = f" > BIOS disk {drive:08x}".encode()
+                        row = f" > BIOS: Disk [0x{drive:02x}]".encode()
                         if partition:
                             row += b"  partition 1"
                         assert row in update and b"\x1b8" in update
@@ -674,26 +675,31 @@ def main():
                         guest.command("pmemsave", val=0xb8000, size=80 * 25 * 2, filename=str(screen))
                         chars = screen.read_bytes()[::2]
                         lines = [chars[i:i + 80].rstrip() for i in range(0, len(chars), 80)]
-                        assert [line for line in lines if b"> BIOS disk" in line] == [row]
+                        assert [line for line in lines if b"> BIOS: Disk" in line] == [row]
                         assert lines.count(b"Sector Zero") == 1
                         assert sum(b"  partition" in line for line in lines) == int(partition)
                     guest.send(b"\r")
                     guest.wait(success)
                 if name == "usb-names":
-                    named = b"USB disk EHCI port 1 (Kingston DataTraveler 3.0)"
-                    unnamed = b"USB disk EHCI port 2"
-                    assert named + b"\r\n" in menu and unnamed + b"\r\n" in menu
+                    named = b"USB : Kingston DataTraveler 3.0 [EHCI port 1]"
+                    unnamed = b"USB : Disk [EHCI port 2]"
+                    usb_rows = b"   " + named + b"\r\n   " + unnamed + b"\r\n"
+                    assert b" > BIOS: Disk [0x80]\r\n" in menu and usb_rows in menu
                     screen = tmp / "names.vga"
                     guest.command("pmemsave", val=0xb8000, size=80 * 25 * 2, filename=str(screen))
-                    assert named in screen.read_bytes()[::2]
+                    chars = screen.read_bytes()[::2]
+                    lines = [chars[i:i + 80].rstrip() for i in range(0, len(chars), 80)]
+                    assert b" > BIOS: Disk [0x80]" in lines
+                    assert b"   " + named in lines and b"   " + unnamed in lines
                     guest.send(b"r")
                     menu = guest.wait(MENU)
-                    assert named + b"\r\n" in menu and unnamed + b"\r\n" in menu
+                    assert usb_rows in menu
+                    target = named
                 if start == "debug":
                     assert b"Scanning devices " not in menu
                 if name == "serial-reboot":
                     for key in (b"x", b"X"):
-                        assert b"disk " not in menu
+                        assert b" > " not in menu
                         guest.send(key)
                         guest.wait(b"Rebooting...")
                         guest.wait(b"Sector Zero starting")
@@ -739,7 +745,7 @@ def main():
                     if buffered:
                         guest.send(b"r")
                         menu = guest.wait(MENU)
-                    select_drive(guest, menu, b"BIOS disk")
+                    select_drive(guest, menu, b"BIOS: Disk")
                     if buffered:
                         guest.wait(b"INT16 PAUSED")
                         for char in "vvkv":
@@ -796,7 +802,7 @@ def main():
                     guest.send(b"r")
                     menu = guest.wait(MENU)
                 if name in ("late", "late-ohci"):
-                    assert b"USB disk" not in menu
+                    assert b"USB : " not in menu
                     if name == "late":
                         guest.send(b"p")
                         assert b"partition 1" in guest.wait(MENU)
@@ -813,16 +819,16 @@ def main():
                         time.sleep(0.25)
                         guest.send(b"r")
                     menu = guest.wait(MENU)
-                    assert b"USB disk" in menu
+                    assert b"USB : " in menu
                     if name == "late":
-                        assert b"> BIOS disk 00000080  partition 1" in menu
+                        assert b"> BIOS: Disk [0x80]  partition 1" in menu
                     if name == "late-ohci":
                         assert b"OHCI port " in menu and b"USB storage last LBA " in menu
                     guest.command("device_del", id="stick")
                     time.sleep(0.25)
                     guest.send(b"r")
                     empty_menu = guest.wait(MENU)
-                    assert b"USB disk" not in empty_menu
+                    assert b"USB : " not in empty_menu
                     if name == "late-ohci":
                         assert b"OHCI idle, DMA off" in empty_menu
                         # Attach on another port after the empty HC has already restarted.
@@ -838,21 +844,21 @@ def main():
                     if name == "late":
                         time.sleep(0.4)
                         guest.send(b"p")
-                        assert b"USB disk" not in guest.wait(MENU)
+                        assert b"USB : " not in guest.wait(MENU)
                         guest.send(b"r")
                     menu = guest.wait(MENU)
                     if name == "late-ohci":
                         assert b"first 00000000 seen 00000002 change 00000002 stable 00000002" in menu
-                        assert b"USB disk OHCI port 2" in menu
-                    target = b"USB disk"
+                        assert b"[OHCI port 2]" in menu
+                    target = b"USB : "
                 if name in ("bad", "bad-trace"):
-                    select_drive(guest, menu, b"USB disk")
+                    select_drive(guest, menu, b"USB : ")
                     if name == "bad-trace":
                         guest.wait(b"Signature bytes at offset 510: 00000000")
                     guest.wait(b"Boot failed: disk sector 0 has no 55AA signature.")
                     guest.wait(MENU)
                 if name == "uhci-sector-error":
-                    select_drive(guest, menu, b"USB disk")
+                    select_drive(guest, menu, b"USB : ")
                     guest.wait(b"USB READ(10)")
                     guest.wait(b"Boot failed: could not read disk sector 0.")
                     guest.wait(MENU)
@@ -903,17 +909,17 @@ def main():
                             assert (cmd >> 16) & 255 == 8
                             assert cmd & 1
                             command(f"writel {op:#x} {cmd & ~1:#x}")
-                            select_drive(guest, menu, b"USB disk")
+                            select_drive(guest, menu, b"USB : ")
                             guest.wait(b"Boot failed: could not read disk sector 0.", 5)
                             command("outl 0xcf8 0x80004004")
                             assert command("inw 0xcfc") & 4 == 0
                     guest.wait(MENU)
                     guest.send(b"r")
                     menu = guest.wait(MENU)
-                    assert b"USB disk EHCI" in menu
-                    target = b"USB disk"
+                    assert b"[EHCI port " in menu
+                    target = b"USB : "
                 if name == "usb11-companion":
-                    assert b"USB disk UHCI port 2" in menu and b"USB disk EHCI" not in menu
+                    assert b"[UHCI port 2]" in menu and b"[EHCI port " not in menu
                     # The full-speed bus must keep sending frames while the user reads the menu.
                     with socket.socket(socket.AF_UNIX) as qtest:
                         qtest.settimeout(5)
@@ -928,14 +934,14 @@ def main():
                             assert command(f"inw {io + 6:#x}") != first
                     guest.send(b"r")
                     menu = guest.wait(MENU)
-                    assert b"USB disk UHCI" in menu and b"USB disk EHCI" not in menu
+                    assert b"[UHCI port " in menu and b"[EHCI port " not in menu
                 if name.startswith("keyboard-") or name == "companion":
-                    assert b"USB disk" in menu
+                    assert b"USB : " in menu
                     guest.command(
                         "human-monitor-command", **{"command-line": "sendkey down"}
                     )
                     after = guest.wait(MENU)
-                    assert b"> USB disk" in after
+                    assert b"> USB : " in after
                     if name == "keyboard-ehci":
                         assert b"Menu keyboard: USB HID" in after
                     if name == "keyboard-bios":

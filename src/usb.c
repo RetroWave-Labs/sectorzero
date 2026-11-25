@@ -589,9 +589,16 @@ bool usb_finish(int keep_device)
     }
     return have_keyboard;
 }
-void usb_location(unsigned id)
+void usb_menu_label(unsigned id, bool optical)
 {
-    struct device *d = devices + id;
+    const struct device *d = devices + id;
+    if (d->storage_name[0]) {
+        if (optical)
+            say("CD-ROM ");
+        say(d->storage_name);
+    } else
+        say(optical ? "CD-ROM" : "Disk");
+    say(" [");
     say(host_name(d->h->type));
     say(" port ");
     unsigned p = d->port + 1;
@@ -602,11 +609,7 @@ void usb_location(unsigned id)
     } else
         n[0] = '0' + p;
     say(n);
-    if (d->storage_name[0]) {
-        say(" (");
-        say(d->storage_name);
-        say(")");
-    }
+    say("]");
 }
 static u8 locks;
 extern u16 usb_shift_flags;

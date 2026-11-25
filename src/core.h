@@ -61,7 +61,7 @@ extern u16 jump_si;
 void firmware(void);
 void bios(u8 op);
 void say(const char *);
-void hex(u32);
+void hex(u32 value, unsigned digits);
 void serial(const char *);
 static inline u32 bios_ticks(void)
 {
@@ -94,7 +94,7 @@ void usb_scan(bool watch_late);
 bool usb_late_attach(void);
 void usb_shutdown(void);
 bool usb_finish(int keep_device);
-void usb_location(unsigned id);
+void usb_menu_label(unsigned id, bool optical);
 u16 usb_bios_key(bool consume);
 enum { KEY_UP = 0x100, KEY_DOWN };
 enum { BIOS_DISK, USB_DISK, USB_CD, BIOS_CD, RAM_DISK };
