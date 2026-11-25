@@ -46,6 +46,7 @@ CASES = [
     "companion",
     "read-retry",
     "ehci-halt",
+    "usb11-companion",
 ]
 
 
@@ -132,6 +133,9 @@ def run(*args):
 
 
 def entry(kind, tmp):
+    if kind == "usb11-companion":
+        run("make", "-s", "build/sectorzero-usb11.lkrn")
+        return ["-kernel", str(BUILD / "sectorzero-usb11.lkrn")]
     if kind == "disk-trace":
         run("make", "-s", "build/sectorzero-trace.lkrn")
         return ["-kernel", str(BUILD / "sectorzero-trace.lkrn")]
@@ -346,6 +350,12 @@ def main():
                 media = usb_args("ehci", disk)
                 media[1] += ",addr=08.0"
                 media += ["-qtest", f"unix:{tmp}/qtest,server=on,wait=off", "-qtest-log", "/dev/null"]
+            if name == "usb11-companion":
+                start, target, success = name, b"USB disk", b"ISOLINUX PAYLOAD OK"
+                media = usb_args("ehci", partitioned(tmp, syslinux_disk(tmp)))
+                media[1] = "ich9-usb-ehci1,id=hc"
+                media = [arg.replace("hc.0,port=1", "hc.0,port=3") for arg in media]
+                media += ["-device", "ich9-usb-uhci2,masterbus=hc.0,firstport=2"]
             if name == "ohci-queue-recovery":
                 media = [
                     *usb_args("ohci", disk),
@@ -581,6 +591,16 @@ def main():
                             guest.wait(b"Boot failed", 5)
                             command("outl 0xcf8 0x80004004")
                             assert command("inw 0xcfc") & 4 == 0
+                    guest.wait(MENU)
+                    guest.send(b"r")
+                    menu = guest.wait(MENU)
+                    assert b"USB disk EHCI" in menu
+                    target = b"USB disk"
+                if name == "usb11-companion":
+                    assert b"USB disk UHCI" in menu and b"USB disk EHCI" not in menu
+                    guest.send(b"r")
+                    menu = guest.wait(MENU)
+                    assert b"USB disk UHCI" in menu and b"USB disk EHCI" not in menu
                 if name.startswith("keyboard-") or name == "companion":
                     assert b"USB disk" in menu
                     guest.command(

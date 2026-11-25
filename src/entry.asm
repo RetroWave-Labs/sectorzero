@@ -4,6 +4,8 @@ global entry, regs, bios_op, resident_base, firmware, jump_address, jump_si, boo
 extern menu, service, usb_bios_key, image_end, resident_end
 entry:
     jmp short bootstrap
+global usb11_only
+usb11_only: db 0                 ; core header offset 2, set by the USB 1.1 wrapper
     align 4,db 0
 global ram_start, ram_bytes
 ram_start: dd 0

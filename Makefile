@@ -22,6 +22,8 @@ build/sectorzero.bin: build/sectorzero.elf
 	objcopy -O binary $< $@
 build/sectorzero.lkrn: boot/linux.asm build/sectorzero.bin
 	$(NASM) -f bin -o $@ $<
+build/sectorzero-usb11.lkrn: boot/linux.asm build/sectorzero.bin
+	$(NASM) -DUSB11_ONLY -f bin -o $@ $<
 build/trace:
 	mkdir -p $@
 build/trace/%.o: src/%.c | build/trace

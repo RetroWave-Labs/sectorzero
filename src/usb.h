@@ -42,6 +42,7 @@ bool reg_wait(struct host *, unsigned off, u32 mask, u32 value, unsigned ms);
 bool hc_init(struct host *);
 int hc_port(struct host *, unsigned);
 int hc_transfer(struct transfer *);
+extern u8 usb11_only;
 bool ehci_init(struct host *);
 void ehci_stop(struct host *);
 int ehci_port(struct host *, unsigned);

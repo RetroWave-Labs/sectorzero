@@ -29,7 +29,9 @@ void ehci_stop(struct host *h)
 
 bool ehci_init(struct host *h)
 {
-    u32 cap = h->base;
+    /* h->base holds the operational registers after the first initialization. */
+    u32 cap = pci_read(h->pci, 0x10) & ~15u;
+    h->base = cap;
     h->ports = reg(h, 4) & 15;
     unsigned legacy = (reg(h, 8) >> 8) & 255;
     for (unsigned i = 0; legacy >= 0x40 && i < 32; i++) {
@@ -53,6 +55,13 @@ bool ehci_init(struct host *h)
     if (!reg_wait(h, CMD, HC_RESET, 0, 100))
         return false;
     wr(h, 8, 0);
+    if (usb11_only) {
+        wr(h, 0x40, 0); /* CONFIGFLAG routes all switchable ports to the companions. */
+        bool released = (reg(h, 0x40) & 1) == 0;
+        ehci_stop(h);
+        return released;
+    }
+    pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffffu) | 6);
     if (*(volatile u32 *)(cap + 8) & 1)
         wr(h, 0x10, 0);
     wr(h, STATUS, 0x3f); /* clear inherited write-one-to-clear events */
@@ -88,6 +97,14 @@ int ehci_transfer(struct transfer *t)
     struct host *h = t->d->h;
     unsigned sched = t->periodic ? PERIODIC_ENABLE : ASYNC_ENABLE;
     unsigned active = sched << 10;
+#ifdef DISK_TRACE
+    u16 first_frame = reg(h, FRAME_INDEX);
+#endif
+    if (!(reg(h, CMD) & RUN)) {
+        trace_ehci("HALT", t, td.token, true, first_frame, qh.token);
+        ehci_stop(h);
+        return -1;
+    }
     memset(&qh, 0, sizeof qh);
     memset(&td, 0, sizeof td);
     td.next = td.alt = 1;
@@ -109,9 +126,6 @@ int ehci_transfer(struct transfer *t)
     } else
         wr(h, 0x18, phys(&qh));
     barrier();
-#ifdef DISK_TRACE
-    u16 first_frame = reg(h, FRAME_INDEX);
-#endif
     wr(h, CMD, reg(h, CMD) | sched);
     trace_ehci("START", t, td.token, false, first_frame, qh.token);
     /* EHCI 4.8 requires matching enable/status before changing enable again. */
@@ -123,6 +137,11 @@ int ehci_transfer(struct transfer *t)
     trace_ehci("WAIT", t, td.token, false, first_frame, qh.token);
     u32 end = deadline(t->periodic ? 12 : 1000);
     while ((td.token & 0x80) && !expired(end)) {
+    }
+    if ((td.token & 0x80) && !(reg(h, CMD) & RUN)) {
+        trace_ehci("HALT", t, td.token, true, first_frame, qh.token);
+        ehci_stop(h);
+        return -1;
     }
     trace_ehci("STOP", t, td.token, (td.token & 0xfc) != 0, first_frame, qh.token);
     wr(h, CMD, reg(h, CMD) & ~sched);

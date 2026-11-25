@@ -48,6 +48,8 @@ The native drivers support EHCI, OHCI, UHCI, and directly attached HID boot keyb
 
 ## Disk diagnostics on VGA
 
+If an EHCI controller stops during boot, run `make build/sectorzero-usb11.lkrn` and select that image in PXELINUX. It releases switchable EHCI ports to their USB 1.1 companions before scanning. A stick on the same connector can appear as a UHCI or OHCI disk with a different port number. This requires a companion controller and a device that supports full speed.
+
 Build `build/sectorzero-trace.lkrn` with `make build/sectorzero-trace.lkrn` and load it through the same PXELINUX entry. In 80-column BIOS text mode it writes the current resident disk read to the top of the active video page. `SZ13` shows the request number, BIOS function, LBA, sector count and destination. `READ` means the read has started, and `DONE` means the sectors were copied to the caller. `SZHC` shows the EHCI transfer phase, endpoint, length, qTD token and controller status. `SZERR` retains the first transfer or read failure across retries. For an EHCI failure, `SZREG` records USBCMD, the frame index at submission and failure, and the queue head overlay token. All numbers are hexadecimal.
 
 ## Verification

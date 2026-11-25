@@ -19,6 +19,9 @@ dd 0,0x37ffffff
 setup:
     mov ax,0x1000
     mov es,ax
+%ifdef USB11_ONLY
+    mov byte [es:2],1
+%endif
     mov eax,[0x218]
     mov [es:4],eax
     mov eax,[0x21c]

@@ -50,8 +50,8 @@ static void discover(u16 id, u32 cls)
     h->pci = id;
     h->pci_id = pci_read(id, 0);
     h->base = base;
-    /* OHCI enables its DMA after the firmware ownership handshake. */
-    u32 command = type == OHCI ? 2 : type == UHCI ? 5 : 6;
+    /* The memory-mapped controllers enable DMA after taking firmware ownership. */
+    u32 command = type == UHCI ? 5 : 2;
     pci_write(id, 4, (pci_read(id, 4) & 0xffff) | command);
 }
 static int transfer(struct device *d, struct pipe *p, unsigned token, void *buf, unsigned len,
@@ -311,8 +311,14 @@ void usb_scan(void)
     for (unsigned pass = 0; pass < 2; pass++)
         for (unsigned i = 0; i < nh; i++) {
             struct host *h = hosts + i;
-            if ((h->type != EHCI) != pass || (scanned && (h->ready || h->type != OHCI)))
+            if ((h->type != EHCI) != pass ||
+                (scanned && (h->ready || h->type == UHCI || (h->type == EHCI && usb11_only))))
                 continue;
+            if (h->type == EHCI && usb11_only) {
+                say(ehci_init(h) ? "EHCI ports released to USB 1.1 companions\n"
+                                 : "EHCI companion routing unavailable\n");
+                continue;
+            }
             h->ready = h->type == EHCI   ? ehci_init(h)
                        : h->type == OHCI ? ohci_init(h)
                                          : uhci_init(h);
