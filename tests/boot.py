@@ -36,6 +36,7 @@ CASES = [
     "late-ohci",
     "ohci-queue-recovery",
     "bad",
+    "bad-trace",
     "uhci-sector-error",
     "keyboard-ehci",
     "keyboard-ohci",
@@ -146,7 +147,7 @@ def entry(kind, tmp):
     if kind == "usb11-companion":
         run("make", "-s", "build/sectorzero-usb11.lkrn")
         return ["-kernel", str(BUILD / "sectorzero-usb11.lkrn")]
-    if kind == "disk-trace":
+    if kind == "debug":
         run("make", "-s", "build/sectorzero-trace.lkrn")
         return ["-kernel", str(BUILD / "sectorzero-trace.lkrn")]
     if kind == "chs":
@@ -424,8 +425,6 @@ def main():
                     f"file={disk},if=none,id=again,format=raw,readonly=on",
                 ]
             if name in ("resident", "disk-trace"):
-                if name == "disk-trace":
-                    start = name
                 virtual = tmp / "resident.img"
                 run(
                     "nasm",
@@ -449,7 +448,7 @@ def main():
                     *usb_args("ehci", virtual),
                 ]
                 target = b"USB disk"
-            if name == "bad":
+            if name in ("bad", "bad-trace"):
                 bad = tmp / "bad.img"
                 bad.write_bytes(bytes(512 * 64))
                 media = usb_args("ehci", bad)
@@ -498,6 +497,9 @@ def main():
                 else:
                     media, target = ["-cdrom", str(iso)], b"BIOS CD-ROM"
                 success = b"ISOLINUX PAYLOAD OK"
+            if name in ("disk-trace", "bad-trace", "ohci-queue-recovery", "late-ohci", "uhci-sector-error",
+                        "keyboard-ehci", "keyboard-bios"):
+                start = "debug"
             guest = Guest(
                 entry(start, tmp) + media,
                 tmp,
@@ -587,9 +589,10 @@ def main():
                         assert b"first 00000000 seen 00000002 change 00000002 stable 00000002" in menu
                         assert b"USB disk OHCI port 2" in menu
                     target = b"USB disk"
-                if name == "bad":
+                if name in ("bad", "bad-trace"):
                     select_drive(guest, menu, b"USB disk")
-                    guest.wait(b"Signature bytes at offset 510: 00000000")
+                    if name == "bad-trace":
+                        guest.wait(b"Signature bytes at offset 510: 00000000")
                     guest.wait(b"Boot failed: disk sector 0 has no 55AA signature.")
                     guest.wait(MENU)
                 if name == "uhci-sector-error":
@@ -677,6 +680,10 @@ def main():
                     )
                     after = guest.wait(MENU)
                     assert b"> USB disk" in after
+                    if name == "keyboard-ehci":
+                        assert b"Menu keyboard: USB HID" in after
+                    if name == "keyboard-bios":
+                        assert b"Menu keyboard: BIOS INT 16h" in after
                     guest.command(
                         "human-monitor-command", **{"command-line": "sendkey ret"}
                     )
@@ -688,7 +695,7 @@ def main():
                         guest.send(b"\r")
                     else:
                         select_drive(guest, menu, target)
-                    if target.startswith((b"USB", b"RAM")):
+                    if start == "debug" and target.startswith((b"USB", b"RAM")):
                         guest.wait(b"first INT 13h read")
                     guest.wait(success, 80)
                     if name == "disk-trace":
@@ -702,6 +709,10 @@ def main():
                         assert b"LBA=0000000000100000" in chars[160:]
                     if name == "openwrt":
                         guest.wait(b"init: - preinit -", 60)
+                if start != "debug":
+                    for marker in (b"first INT 13h read", b"OHCI PCI ", b"USB storage last LBA",
+                                   b"Menu keyboard:", b"USB READ(10)", b"Signature bytes at offset 510"):
+                        assert marker not in guest.log, marker
                 print("PASS", name, flush=True)
             finally:
                 if args.log_dir:

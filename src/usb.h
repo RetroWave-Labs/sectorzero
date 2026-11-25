@@ -8,7 +8,7 @@ struct host {
     u32 base, root, pci_id;
     u16 pci;
     u8 type, ports;
-    bool ready, trace_scan;
+    bool ready;
 };
 struct pipe {
     u8 ep, toggle;
@@ -39,9 +39,6 @@ static inline void wr(struct host *h, unsigned off, u32 v)
     *(volatile u32 *)(h->base + off) = v;
 }
 bool reg_wait(struct host *, unsigned off, u32 mask, u32 value, unsigned ms);
-bool hc_init(struct host *);
-int hc_port(struct host *, unsigned);
-int hc_transfer(struct transfer *);
 extern u8 usb11_only;
 bool ehci_init(struct host *);
 void ehci_stop(struct host *);

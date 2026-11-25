@@ -1,4 +1,5 @@
 #include "usb.h"
+#include "debug.h"
 
 enum {
     CONTROL = 0x04,
@@ -90,7 +91,7 @@ static bool start_schedule(struct host *h, u32 wake, u32 fi)
     for (unsigned attempt = 0; attempt < 2; attempt++) {
         wr(h, COMMAND, 1);
         if (!reg_wait(h, COMMAND, 1, 0, 100)) {
-            say("OHCI controller reset timeout\n");
+            debug_puts("OHCI controller reset timeout\n");
             return false;
         }
         if (attempt) {
@@ -98,7 +99,7 @@ static bool start_schedule(struct host *h, u32 wake, u32 fi)
             (void)reg(h, CONTROL);
         }
         if (!set_schedule_address(h)) {
-            say("OHCI HCCA address rejected\n");
+            debug_puts("OHCI HCCA address rejected\n");
             return false;
         }
         struct schedule *s = (void *)h->root;
@@ -124,15 +125,11 @@ static bool start_schedule(struct host *h, u32 wake, u32 fi)
             return true;
         }
     }
-    say("OHCI schedule rejected, interval ");
-    hex(reg(h, FRAME_INTERVAL));
-    say(" periodic ");
-    hex(reg(h, PERIODIC_START));
-    say("\nOHCI control head ");
-    hex(reg(h, CONTROL_HEAD));
-    say(" bulk head ");
-    hex(reg(h, BULK_HEAD));
-    say("\n");
+    debug_field("OHCI schedule rejected, interval ", reg(h, FRAME_INTERVAL));
+    debug_field(" periodic ", reg(h, PERIODIC_START));
+    debug_field("\nOHCI control head ", reg(h, CONTROL_HEAD));
+    debug_field(" bulk head ", reg(h, BULK_HEAD));
+    debug_puts("\n");
     return false;
 }
 
@@ -140,9 +137,8 @@ bool ohci_init(struct host *h)
 {
     u32 revision = reg(h, 0);
     if (!revision || revision == ~0u) {
-        say("OHCI registers unavailable, revision ");
-        hex(revision);
-        say("\n");
+        debug_field("OHCI registers unavailable, revision ", revision);
+        debug_puts("\n");
         return false;
     }
     u32 control = reg(h, CONTROL);
@@ -153,7 +149,7 @@ bool ohci_init(struct host *h)
         if (!reg_wait(h, CONTROL, BIOS_OWNS, 0, 5000)) {
             if (!(original_enable & OWNER_CHANGE))
                 wr(h, INTERRUPT_DISABLE, OWNER_CHANGE);
-            say("OHCI BIOS ownership timeout\n");
+            debug_puts("OHCI BIOS ownership timeout\n");
             return false;
         }
     }
@@ -173,9 +169,8 @@ bool ohci_init(struct host *h)
     u32 desc = reg(h, HUB_DESC_A);
     h->ports = desc & 255;
     if (!h->ports || h->ports > MAX_PORTS) {
-        say("OHCI invalid root hub descriptor ");
-        hex(desc);
-        say("\n");
+        debug_field("OHCI invalid root hub descriptor ", desc);
+        debug_puts("\n");
         ohci_stop(h);
         return false;
     }
@@ -199,11 +194,6 @@ void ohci_stop(struct host *h)
     wr(h, BULK_HEAD, 0);
     h->ready = false;
 }
-static void field(const char *label, u32 value)
-{
-    say(label);
-    hex(value);
-}
 
 u16 ohci_connected_ports(struct host *h, bool rescan)
 {
@@ -212,8 +202,8 @@ u16 ohci_connected_ports(struct host *h, bool rescan)
     u16 previous = 0, initial = 0, seen = 0, changes = 0, stable;
     bool first = true;
     bool watch_empty = rescan || h->pci_id == PCI_ID_ZFMICRO_USB;
-    if (h->trace_scan)
-        say("OHCI watching root ports\n");
+    if (trace_usb_scan)
+        debug_puts("OHCI watching root ports\n");
     u32 end = deadline(ATTACH_WINDOW_MS);
     do {
         u16 connected = 0, changed = 0;
@@ -248,16 +238,16 @@ u16 ohci_connected_ports(struct host *h, bool rescan)
             break;
         delay(POLL_MS);
     } while (true);
-    if (h->trace_scan) {
-        field("OHCI attach first ", initial);
-        field(" seen ", seen);
-        field(" change ", changes);
-        field(" stable ", stable);
-        say("\n");
+    if (trace_usb_scan) {
+        debug_field("OHCI attach first ", initial);
+        debug_field(" seen ", seen);
+        debug_field(" change ", changes);
+        debug_field(" stable ", stable);
+        debug_puts("\n");
         for (unsigned p = 0; p < h->ports; p++) {
-            field("OHCI port ", p + 1);
-            field(" status ", reg(h, PORT_BASE + 4 * p));
-            say("\n");
+            debug_field("OHCI port ", p + 1);
+            debug_field(" status ", reg(h, PORT_BASE + 4 * p));
+            debug_puts("\n");
         }
     }
     return stable;
@@ -290,10 +280,9 @@ int ohci_port(struct host *h, unsigned p)
         goto failed;
     return (status & (1 << 9)) ? LOW : FULL;
 failed:
-    if (h->trace_scan) {
-        say("OHCI port reset failed, status ");
-        hex(reg(h, off));
-        say("\n");
+    if (trace_usb_scan) {
+        debug_field("OHCI port reset failed, status ", reg(h, off));
+        debug_puts("\n");
     }
     return -1;
 }
@@ -304,24 +293,24 @@ struct queue_trace {
 static void report_failure(struct transfer *t, struct queue *q, const struct queue_trace *d,
                            unsigned first_frame)
 {
-    field("OHCI transfer failed, ep ", t->p->ep);
-    field(" token ", t->token);
-    field(" cc ", d->flags >> 28);
-    field(" portstat ", d->port);
-    field("\nOHCI ctl ", d->ctl);
-    field(" cmd ", d->cmd);
-    field(" irq ", d->irq);
-    field(" pci ", d->pci);
-    field("\nOHCI list ", d->list);
-    field(" expected ", phys(&q->ed));
-    field(" current ", d->current);
-    field("\nOHCI head ", d->head);
-    field(" tail ", d->tail);
-    field(" tdflags ", d->flags);
-    field("\nOHCI frame start ", first_frame);
-    field(" end ", d->frame);
-    field(" RAM ", d->ram_frame);
-    say("\n");
+    debug_field("OHCI transfer failed, ep ", t->p->ep);
+    debug_field(" token ", t->token);
+    debug_field(" cc ", d->flags >> 28);
+    debug_field(" portstat ", d->port);
+    debug_field("\nOHCI ctl ", d->ctl);
+    debug_field(" cmd ", d->cmd);
+    debug_field(" irq ", d->irq);
+    debug_field(" pci ", d->pci);
+    debug_field("\nOHCI list ", d->list);
+    debug_field(" expected ", phys(&q->ed));
+    debug_field(" current ", d->current);
+    debug_field("\nOHCI head ", d->head);
+    debug_field(" tail ", d->tail);
+    debug_field(" tdflags ", d->flags);
+    debug_field("\nOHCI frame start ", first_frame);
+    debug_field(" end ", d->frame);
+    debug_field(" RAM ", d->ram_frame);
+    debug_puts("\n");
 }
 
 int ohci_transfer(struct transfer *t)
@@ -351,7 +340,7 @@ int ohci_transfer(struct transfer *t)
     q->ed.tail = tail;
     barrier();
 
-    bool trace = h->trace_scan && !t->periodic;
+    bool trace = trace_usb_scan && !t->periodic;
     u16 first_frame = trace ? reg(h, FRAME_NUMBER) : 0;
     u32 ctl = reg(h, CONTROL);
     if (!(ctl & enable)) {
@@ -401,8 +390,8 @@ int ohci_transfer(struct transfer *t)
             ohci_stop(h);
             if (failed && trace)
                 report_failure(t, q, &d, first_frame);
-            if (h->trace_scan)
-                say("OHCI frame counter stalled\n");
+            if (trace_usb_scan)
+                debug_puts("OHCI frame counter stalled\n");
             return -1;
         }
     if (failed) {

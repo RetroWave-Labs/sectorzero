@@ -1,5 +1,5 @@
 #include "usb.h"
-#include "disktrace.h"
+#include "debug.h"
 
 enum {
     CMD = 0, STATUS = 4, FRAME_INDEX = 0x0c,
@@ -199,7 +199,7 @@ int ehci_transfer(struct transfer *t)
         return -1;
     u32 endpoint = t->d->addr | (t->p->ep << 8) | (2 << 12) | (1 << 14) |
                    ((u32)t->p->packet << 16);
-#ifdef DISK_TRACE
+#ifdef SECTORZERO_DEBUG
     u16 first_frame = reg(h, FRAME_INDEX);
 #endif
     if (!(reg(h, CMD) & RUN) || (reg(h, STATUS) & HOST_ERROR)) {

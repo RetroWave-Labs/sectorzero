@@ -1,4 +1,4 @@
-#include "disktrace.h"
+#include "debug.h"
 #include "usb.h"
 
 /* The resident service already owns the real/protected-mode trampoline.
@@ -62,6 +62,11 @@ static void show_registers(void)
 
 void trace_read(u8 fn, u64 lba, unsigned count, u32 dest)
 {
+    static bool announced;
+    if (!announced) {
+        serial("Sector Zero: first INT 13h read\n");
+        announced = true;
+    }
     u8 mode = *(volatile u8 *)0x449;
     u16 offset = *(volatile u16 *)0x44e;
     if ((mode != 2 && mode != 3 && mode != 7) || *(volatile u16 *)0x44a != COLS ||

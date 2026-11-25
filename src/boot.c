@@ -1,12 +1,9 @@
 #include "core.h"
-#include "disktrace.h"
+#include "debug.h"
 
 struct drive drives[32];
 unsigned drive_count;
 extern u8 virtual_id, local_cd, disk_count, resident_keyboard, resident_end[];
-void console_init(void);
-bool enable_a20(void);
-int get_key(void);
 static struct drive selected;
 static u8 last_status;
 struct dap {
@@ -31,7 +28,6 @@ struct cdstatus {
     u8 geometry[3];
 } PACK;
 static struct cdstatus cd;
-static bool first_read;
 static u8 sector[2048] ALIGN(16);
 static u8 local_buffer[2048] ALIGN(16);
 
@@ -146,10 +142,6 @@ static bool resident_read(u64 lba, unsigned n, void *p)
     if (end > 0x100000000ull || (phys(p) < phys(resident_end) && end > resident_base)) {
         trace_result("RANGE", true);
         return false;
-    }
-    if (first_read) {
-        serial("Sector Zero: first INT 13h read\n");
-        first_read = false;
     }
     bool ok = read_blocks(&selected, lba, n, p);
     trace_result(ok ? "DONE" : "ERROR", !ok);
@@ -326,9 +318,8 @@ static const char *boot(unsigned index, int part)
             jump_si = phys(p);
         }
         if (sector[510] != 0x55 || sector[511] != 0xaa) {
-            say("Signature bytes at offset 510: ");
-            hex((sector[510] << 8) | sector[511]);
-            say("\n");
+            debug_field("Signature bytes at offset 510: ", (sector[510] << 8) | sector[511]);
+            debug_puts("\n");
             return part >= 0 ? "partition boot sector has no 55AA signature."
                              : "disk sector 0 has no 55AA signature.";
         }
@@ -342,7 +333,6 @@ static const char *boot(unsigned index, int part)
         if (!optical && *(volatile u8 *)0x475 < 127)
             ++*(volatile u8 *)0x475;
         disk_count = *(volatile u8 *)0x475;
-        first_read = true;
     } else {
         boot_drive = selected.id;
         if (optical) {
@@ -396,9 +386,7 @@ void menu(void)
     timer_init();
     console_init();
     say("\nSector Zero starting\n");
-#ifdef DISK_TRACE
-    say("VGA disk trace enabled\n");
-#endif
+    debug_puts("VGA disk trace enabled\n");
     bool extended = enable_a20();
     if (extended && ram_start >= 0x100000 && ram_bytes >= 512 && ram_start + ram_bytes >= ram_start)
         drives[drive_count++] = (struct drive){RAM_DISK, 0, 512, ram_bytes / 512, false};

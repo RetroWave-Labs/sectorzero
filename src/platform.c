@@ -194,6 +194,19 @@ static int menu_key(u16 key)
     return ascii == 0xe0 ? 0 : ascii;
 }
 
+#ifdef SECTORZERO_DEBUG
+static void trace_menu_keyboard(bool native_usb)
+{
+    static int previous = -1;
+    if (previous != native_usb) {
+        say(native_usb ? "Menu keyboard: USB HID\n" : "Menu keyboard: BIOS INT 16h\n");
+        previous = native_usb;
+    }
+}
+#else
+#define trace_menu_keyboard(native_usb) ((void)0)
+#endif
+
 int get_key(void)
 {
     static unsigned state;
@@ -222,15 +235,20 @@ int get_key(void)
         return KEY_ESC;
     }
     int key = menu_key(usb_bios_key(true));
-    if (key)
+    if (key) {
+        trace_menu_keyboard(true);
         return key;
+    }
     if (vga) {
         regs.a = 0x0100;
         bios(0x16);
         if (!(regs.flags & 0x40)) {
             regs.a = 0;
             bios(0x16);
-            return menu_key(regs.a);
+            key = menu_key(regs.a);
+            if (key)
+                trace_menu_keyboard(false);
+            return key;
         }
     }
     return 0;

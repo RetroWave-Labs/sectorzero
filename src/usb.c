@@ -1,4 +1,5 @@
 #include "usb.h"
+#include "debug.h"
 
 static struct host hosts[8];
 static struct device devices[24];
@@ -7,6 +8,9 @@ static u8 next_address = 1;
 static u16 queued[16];
 static unsigned queue_head, queued_count;
 static bool scanned;
+#ifdef SECTORZERO_DEBUG
+bool trace_usb_scan;  /* BIOS console calls are safe during the menu scan. */
+#endif
 static u32 tag;
 static u8 config[512] ALIGN(16);
 static u8 bounce[4096] ALIGN(4096);
@@ -19,6 +23,11 @@ bool reg_wait(struct host *h, unsigned off, u32 mask, u32 value, unsigned ms)
     } while (!expired(end));
     return false;
 }
+static const char *host_name(unsigned type)
+{
+    return type == EHCI ? "EHCI" : type == OHCI ? "OHCI" : "UHCI";
+}
+
 static void discover(u16 id, u32 cls)
 {
     if ((cls >> 8) != 0x0c03 || nh == COUNT(hosts))
@@ -27,15 +36,6 @@ static void discover(u16 id, u32 cls)
     if (type != UHCI && type != OHCI && type != EHCI)
         return;
     u32 bar = pci_read(id, type == UHCI ? 0x20 : 0x10);
-    if (type == OHCI) {
-        say("OHCI PCI ");
-        hex(id);
-        say(" ID ");
-        hex(pci_read(id, 0));
-        say(" BAR0 ");
-        hex(bar);
-        say("\n");
-    }
     if (!bar || bar == ~0u)
         return;
     if (type == UHCI ? !(bar & 1) : (bar & 1))
@@ -50,6 +50,11 @@ static void discover(u16 id, u32 cls)
     h->pci = id;
     h->pci_id = pci_read(id, 0);
     h->base = base;
+    debug_puts(host_name(type));
+    debug_field(" PCI ", id);
+    debug_field(" ID ", h->pci_id);
+    debug_field(type == UHCI ? " BAR4 " : " BAR0 ", bar);
+    debug_puts("\n");
     /* The memory-mapped controllers enable DMA after taking firmware ownership. */
     u32 command = type == UHCI ? 5 : 2;
     pci_write(id, 4, (pci_read(id, 4) & 0xffff) | command);
@@ -98,11 +103,9 @@ static int control(struct device *d, u8 type, u8 req, u16 value, u16 index, void
     if (transfer(d, &d->ctrl, (type & 128) ? OUT : IN, 0, 0, false) >= 0)
         return n;
 failed:
-    if (d->h->trace_scan) {
-        say("USB control failed, request ");
-        hex(req);
-        say(" value ");
-        hex(value);
+    if (trace_usb_scan) {
+        debug_field("USB control failed, request ", req);
+        debug_field(" value ", value);
         say("\n");
     }
     return -1;
@@ -115,6 +118,7 @@ struct csw {
     u32 sig, tag, residue;
     u8 status;
 } PACK;
+#ifdef SECTORZERO_DEBUG
 static struct {
     const char *phase;
     int received;
@@ -128,23 +132,34 @@ void usb_report_read_error(void)
         return;
     say("USB READ(10) ");
     say(read_error.phase);
-    say(" expected ");
-    hex(read_error.expected);
+    debug_field(" expected ", read_error.expected);
     if (read_error.received < 0)
         say(" transfer failed");
     else {
-        say(" got ");
-        hex(read_error.received);
+        debug_field(" got ", read_error.received);
     }
     say("\n");
     if (read_error.status || read_error.residue) {
-        say("USB CSW status ");
-        hex(read_error.status);
-        say(" residue ");
-        hex(read_error.residue);
+        debug_field("USB CSW status ", read_error.status);
+        debug_field(" residue ", read_error.residue);
         say("\n");
     }
 }
+
+static void trace_read_failure(u8 command, const char *phase, unsigned expected, int received,
+                               const struct csw *cs)
+{
+    if (command == 0x28) {
+        read_error.phase = phase;
+        read_error.expected = expected;
+        read_error.received = received;
+        read_error.residue = cs->residue;
+        read_error.status = cs->status;
+    }
+}
+#else
+#define trace_read_failure(command, phase, expected, received, cs) ((void)0)
+#endif
 
 static bool scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsigned len)
 {
@@ -155,48 +170,36 @@ static bool scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsi
                      .cdb_len = d->atapi ? 12 : clen};
     struct csw cs = {0};
     memcpy(cb.cmd, cmd, clen);
-    const char *phase = "command";
-    unsigned expected = sizeof cb;
     int got = transfer(d, &d->out, OUT, &cb, sizeof cb, false);
-    bool reset = true;
-    if (got != (int)expected)
-        goto failed;
+    if (got != sizeof cb) {
+        trace_read_failure(cmd[0], "command", sizeof cb, got, &cs);
+        goto recover;
+    }
     unsigned pos = 0;
     while (pos < len) {
         unsigned part = len - pos;
         if (part > sizeof bounce)
             part = sizeof bounce;
-        phase = "data";
-        expected = part;
         got = transfer(d, &d->in, IN, bounce, part, false);
-        if (got < 0 || (unsigned)got > part)
-            goto failed;
+        if (got < 0 || (unsigned)got > part) {
+            trace_read_failure(cmd[0], "data", part, got, &cs);
+            goto recover;
+        }
         memcpy((u8 *)buf + pos, bounce, got);
         pos += got;
         if ((unsigned)got < part)
             break;
     }
-    phase = "status";
-    expected = sizeof cs;
     got = transfer(d, &d->in, IN, &cs, sizeof cs, false);
-    if (got != (int)expected || cs.sig != 0x53425355 || cs.tag != cb.tag || cs.status > 1)
-        goto failed;
+    if (got != sizeof cs || cs.sig != 0x53425355 || cs.tag != cb.tag || cs.status > 1) {
+        trace_read_failure(cmd[0], "status", sizeof cs, got, &cs);
+        goto recover;
+    }
     if (!cs.status && !cs.residue && pos == len)
         return true;
-    phase = "result";
-    expected = len;
-    got = pos;
-    reset = false;
-failed:
-    if (cmd[0] == 0x28) {
-        read_error.phase = phase;
-        read_error.expected = expected;
-        read_error.received = got;
-        read_error.residue = cs.residue;
-        read_error.status = cs.status;
-    }
-    if (!reset)
-        return false;
+    trace_read_failure(cmd[0], "result", len, pos, &cs);
+    return false;
+recover:
     control(d, 0x21, 0xff, 0, d->iface, 0, 0);
     control(d, 2, 1, 0, 128 | d->in.ep, 0, 0);
     control(d, 2, 1, 0, d->out.ep, 0, 0);
@@ -215,15 +218,14 @@ static bool publish(struct device *d)
             return true;
     u8 cmd[10] = {0x12, 0, 0, 0, 36}, info[36];
     if (!scsi(d, cmd, 6, info, sizeof info)) {
-        if (d->h->trace_scan)
+        if (trace_usb_scan)
             say("USB storage INQUIRY failed\n");
         return false;
     }
     unsigned type = info[0] & 31;
     if (type != 0 && type != 5) {
-        if (d->h->trace_scan) {
-            say("Unsupported SCSI device type ");
-            hex(type);
+        if (trace_usb_scan) {
+            debug_field("Unsupported SCSI device type ", type);
             say("\n");
         }
         return false;
@@ -234,11 +236,9 @@ static bool publish(struct device *d)
         cmd[0] = 0x25;
         if (scsi(d, cmd, 10, capacity, 8)) {
             u32 size = be32(capacity + 4), last = be32(capacity);
-            if (d->h->trace_scan) {
-                say("USB storage last LBA ");
-                hex(last);
-                say(" block bytes ");
-                hex(size);
+            if (trace_usb_scan) {
+                debug_field("USB storage last LBA ", last);
+                debug_field(" block bytes ", size);
                 say("\n");
             }
             if (size != (type == 5 ? 2048u : 512u) || last == ~0u || drive_count == COUNT(drives))
@@ -254,7 +254,7 @@ static bool publish(struct device *d)
         scsi(d, cmd, 6, sense, sizeof sense);
         delay(100);
     }
-    if (d->h->trace_scan)
+    if (trace_usb_scan)
         say("USB storage READ CAPACITY failed\n");
     return false;
 }
@@ -283,9 +283,8 @@ static bool enumerate(struct device *d)
         if (p[0] < 2 || i + p[0] > size)
             return false;
         if (p[1] == 4 && p[0] >= 9) {
-            if (d->h->trace_scan) {
-                say("USB interface class/subclass/protocol ");
-                hex(((u32)p[5] << 16) | (p[6] << 8) | p[7]);
+            if (trace_usb_scan) {
+                debug_field("USB interface class/subclass/protocol ", ((u32)p[5] << 16) | (p[6] << 8) | p[7]);
                 say("\n");
             }
             role = 0;
@@ -358,9 +357,9 @@ void usb_scan(void)
         forget_devices();
     if (!nh)
         say("No usable PCI USB controller\n");
-    for (unsigned i = 0; i < nh; i++)
-        hosts[i].trace_scan =
-            hosts[i].type == OHCI && (scanned || hosts[i].pci_id == PCI_ID_ZFMICRO_USB);
+#ifdef SECTORZERO_DEBUG
+    trace_usb_scan = true;
+#endif
     for (unsigned pass = 0; pass < 2; pass++)
         for (unsigned i = 0; i < nh; i++) {
             struct host *h = hosts + i;
@@ -375,8 +374,10 @@ void usb_scan(void)
             h->ready = h->type == EHCI   ? ehci_init(h)
                        : h->type == OHCI ? ohci_init(h)
                                          : uhci_init(h);
-            say(h->type == EHCI ? "EHCI" : h->type == OHCI ? "OHCI" : "UHCI");
-            say(h->ready ? " ready\n" : " unavailable\n");
+            if (!h->ready || trace_usb_scan) {
+                say(host_name(h->type));
+                say(h->ready ? " ready\n" : " unavailable\n");
+            }
         }
     delay(100);
     for (unsigned pass = 0; pass < 2; pass++)
@@ -400,9 +401,8 @@ void usb_scan(void)
                 d->speed = s;
                 if (enumerate(d))
                     nd++;
-                else if (h->trace_scan) {
-                    say("USB enumeration failed on port ");
-                    hex(p + 1);
+                else if (trace_usb_scan) {
+                    debug_field("USB enumeration failed on port ", p + 1);
                     say("\n");
                 }
             }
@@ -417,15 +417,19 @@ void usb_scan(void)
         struct host *h = hosts + i;
         if (h->type == OHCI && h->ready && !needed[i]) {
             ohci_stop(h);
-            say("OHCI idle, DMA off\n");
+            debug_puts("OHCI idle, DMA off\n");
         }
-        h->trace_scan = false;
     }
+#ifdef SECTORZERO_DEBUG
+    trace_usb_scan = false;
+#endif
     scanned = true;
 }
 bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
 {
+#ifdef SECTORZERO_DEBUG
     read_error.phase = NULL;
+#endif
     if (n >= nd || !count || count > 65535)
         return false;
     unsigned size = 0;
@@ -468,7 +472,7 @@ bool usb_finish(int keep_device)
 void usb_location(unsigned id)
 {
     struct device *d = devices + id;
-    say(d->h->type == EHCI ? "EHCI" : d->h->type == OHCI ? "OHCI" : "UHCI");
+    say(host_name(d->h->type));
     say(" port ");
     unsigned p = d->port + 1;
     char n[3] = {0};
