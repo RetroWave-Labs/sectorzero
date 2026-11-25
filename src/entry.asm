@@ -1,7 +1,7 @@
 bits 16
 section .entry progbits alloc exec write align=16
 global entry, regs, bios_op, resident_base, firmware, jump_address, jump_si, boot_drive
-extern menu, service, image_end, resident_end
+extern menu, service, usb_bios_key, image_end, resident_end
 entry:
     jmp short bootstrap
     align 4,db 0
@@ -113,7 +113,19 @@ protected:
     popad
     ret
 .service:
+    cmp byte [ebx+service_kind],2
+    jne .disk
+    xor eax,eax
+    test byte [ebx+regs+1],0x0f ; only AH=00/10 consumes the key
+    setz al
+    push eax
+    call usb_bios_key
+    add esp,4
+    mov [ebx+bios_keycode],ax
+    jmp short .return
+.disk:
     call service
+.return:
     mov byte [ebx+mode],3
     jmp leave_pm
 firmware:
@@ -184,10 +196,20 @@ load_regs:
 install:
     xor ax,ax
     mov es,ax
+    cmp byte [virtual_id],0
+    je .keyboard
     mov eax,[es:0x13*4]
     mov [old13],eax
     mov word [es:0x13*4],disk_interrupt
     mov [es:0x13*4+2],cs
+.keyboard:
+    cmp byte [resident_keyboard],0
+    je .memory
+    mov eax,[es:0x16*4]
+    mov [old16],eax
+    mov word [es:0x16*4],keyboard_interrupt
+    mov [es:0x16*4+2],cs
+.memory:
     mov eax,[es:0x15*4]
     mov [old15],eax
     mov word [es:0x15*4],memory_interrupt
@@ -228,6 +250,8 @@ disk_interrupt:
     cmp ax,0x4b01
     jne .chain
 .dispatch:
+    mov byte [cs:service_kind],1
+service_dispatch:
     call save_regs
     mov [cs:user_ss],ss
     o32 sgdt [cs:guest_gdt]
@@ -241,6 +265,9 @@ service_return:
     mov ss,[user_ss]
     o32 lgdt [guest_gdt]
     mov esp,[user_sp]
+    cmp byte [service_kind],2
+    je keyboard_return
+    mov byte [service_kind],0
     mov bp,sp
     and word [ss:bp+4],0xfffe
     test byte [regs+28],1
@@ -249,6 +276,72 @@ service_return:
 .restore:
     mov ebp,[user_bp]
     call load_regs
+    iret
+
+; BIOS character reads/checks 00/01 and 10/11. Preserve a key across
+; checks until consumed. Other input devices still use the original BIOS.
+keyboard_interrupt:
+    cmp byte [cs:service_kind],0
+    jne .chain
+    cmp ah,2
+    jbe .poll
+    cmp ah,0x10
+    jb .chain
+    cmp ah,0x12
+    ja .chain
+.poll:
+    mov byte [cs:service_kind],2
+    jmp service_dispatch
+.chain:
+    jmp far [cs:old16]
+keyboard_return:
+    mov byte [service_kind],0
+    mov ebp,[user_bp]
+    call load_regs
+    cmp ah,2
+    je .flags
+    cmp ah,0x12
+    je .extended_flags
+    cmp word [cs:bios_keycode],0
+    je .empty
+    push bp
+    mov bp,sp
+    test ah,1
+    jz .get
+    and word [ss:bp+6],~0x40       ; ZF clear for a successful peek
+.get:
+    cmp ah,0x10
+    mov ax,[cs:bios_keycode]
+    jae .done
+    cmp al,0xe0
+    jne .done
+    xor al,al
+.done:
+    pop bp
+    iret
+.empty:
+    test ah,1
+    jnz keyboard_interrupt.chain  ; let firmware satisfy a nonblocking check
+    ; A blocking BIOS read would never poll USB again. Check firmware first
+    ; and reopen an interrupt window for PS/2 events and the timer.
+    pushad
+    or ah,1
+    sti
+    pushf
+    call far [cs:old16]
+    cli
+    popad
+    jz keyboard_interrupt
+    jmp keyboard_interrupt.chain
+.flags:
+    pushf
+    call far [cs:old16]
+    or al,[cs:usb_shift_flags]
+    iret
+.extended_flags:
+    pushf
+    call far [cs:old16]
+    or ax,[cs:usb_shift_flags]
     iret
 
 ; Hide the top of conventional memory from E820 clients as well as INT 12h.
@@ -394,7 +487,9 @@ return_carry:
 
 launch:
     o32 lgdt [original_gdt]
-    cmp word [old13+2],0
+    cmp byte [resident_keyboard],0
+    jne .memory_ready
+    cmp byte [virtual_id],0
     jne .memory_ready
     xor ax,ax
     mov es,ax
@@ -432,6 +527,13 @@ pm_stack: dd 0
 jump_address: dd 0
 old13: dd 0
 old15: dd 0
+old16: dd 0
+bios_keycode: dw 0
+global usb_shift_flags
+usb_shift_flags: dw 0
+service_kind: db 0              ; 1 disk, 2 keyboard, 0 outside native service
+global resident_keyboard
+resident_keyboard: db 0
 user_bp: dd 0
 user_sp: dd 0
 guest_gdt: times 6 db 0

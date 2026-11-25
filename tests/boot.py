@@ -39,6 +39,8 @@ CASES = [
     "keyboard-ohci",
     "keyboard-uhci",
     "keyboard-bios",
+    "syslinux-usb-keyboard",
+    "local-int16",
     "resident",
     "companion",
     "read-retry",
@@ -94,6 +96,10 @@ class Guest:
     def send(self, keys):
         self.proc.stdin.write(keys)
         self.proc.stdin.flush()
+
+    def press(self, keys):
+        self.command("human-monitor-command", **{"command-line": f"sendkey {keys} 45"})
+        time.sleep(0.10)  # release before the next key press
 
     def command(self, command, **arguments):
         with socket.socket(socket.AF_UNIX) as conn:
@@ -170,7 +176,7 @@ def entry(kind, tmp):
     return ["-boot", "n", "-nic", f"user,model=e1000,tftp={tftp},bootfile={name}"]
 
 
-def syslinux_disk(tmp, kernel=None):
+def syslinux_disk(tmp, kernel=None, prompt=False):
     image = tmp / "syslinux.img"
     with image.open("wb") as f:
         f.truncate(32 << 20)
@@ -189,7 +195,8 @@ def syslinux_disk(tmp, kernel=None):
         with file.open("r+b") as sector:
             sector.truncate(512)
         label, filename = "BOOT next.bs", "next.bs"
-    config.write_text(f"SERIAL 0 115200\nDEFAULT probe\nLABEL probe\n {label}\n")
+    settings = "PROMPT 1\nTIMEOUT 0\nDEFAULT manual" if prompt else "DEFAULT probe"
+    config.write_text(f"SERIAL 0 115200\n{settings}\nLABEL probe\n {label}\n")
     for source, name in (
         (config, "syslinux.cfg"),
         (SYSMODS / "ldlinux.c32", "ldlinux.c32"),
@@ -343,6 +350,22 @@ def main():
                     args.openwrt_controller,
                     partitioned(tmp, syslinux_disk(tmp, args.openwrt)),
                 )
+            if name == "syslinux-usb-keyboard":
+                media = [
+                    *usb_args("ehci", partitioned(tmp, syslinux_disk(tmp, prompt=True))),
+                    "-device", "pci-ohci,id=keyhc,num-ports=4",
+                    "-device", "usb-kbd,bus=keyhc.0,port=4,usb_version=1",
+                ]
+            if name == "local-int16":
+                probe = tmp / "int16.img"
+                run("nasm", "-f", "bin", ROOT / "tests/int16.asm", "-o", probe)
+                with probe.open("ab") as f:
+                    f.truncate(2 << 20)
+                media = [
+                    "-drive", f"file={probe},format=raw,if=ide",
+                    "-device", "pci-ohci,id=keyhc",
+                    "-device", "usb-kbd,bus=keyhc.0,usb_version=1",
+                ]
             if name == "ram":
                 media = ["-initrd", str(syslinux_disk(tmp))]
                 target, success = b"RAM disk", b"ISOLINUX PAYLOAD OK"
@@ -435,11 +458,36 @@ def main():
             guest = Guest(
                 entry(start, tmp) + media,
                 tmp,
-                vga=name.startswith("keyboard-"),
+                vga=name.startswith("keyboard-") or name == "syslinux-usb-keyboard",
                 ps2=name == "keyboard-bios",
             )
             try:
                 menu = guest.wait(MENU, 35)
+                if name == "syslinux-usb-keyboard":
+                    assert b"USB disk EHCI port 1" in menu
+                    guest.press("down")
+                    assert b"> USB disk EHCI port 1" in guest.wait(MENU)
+                    guest.press("ret")
+                    guest.wait(b"boot:")
+                    guest.press("shift-x")
+                    guest.wait(b"X", 3)
+                    guest.press("backspace")
+                    for char in "probe":
+                        guest.press(char)
+                        guest.wait(char.encode(), 3)
+                    guest.press("ret")
+                    guest.wait(b"ISOLINUX PAYLOAD OK")
+                if name == "local-int16":
+                    select_drive(guest, menu, b"BIOS disk")
+                    for down, marker in [(True, b"INT16 CTRL"), (False, b"INT16 RELEASE")]:
+                        guest.wait(marker)
+                        event = {"key": {"type": "qcode", "data": "ctrl_r"}, "down": down}
+                        guest.command("input-send-event", events=[{"type": "key", "data": event}])
+                    guest.wait(b"INT16 ARROW")
+                    guest.press("down")
+                    guest.wait(b"INT16 READ")
+                    guest.press("k")
+                    guest.wait(b"INT16 OK")
                 if name == "ohci-queue-recovery":
                     assert target in menu
                     bar = int(re.search(rb"OHCI PCI .* BAR0 ([0-9a-f]+)", menu)[1], 16)

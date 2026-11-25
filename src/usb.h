@@ -20,8 +20,9 @@ struct device {
     struct pipe ctrl, in, out, key;
     u8 iface, key_iface;
     bool storage, keyboard, atapi;
-    u8 lastkey;
+    u8 held[6], modifiers;
 };
+u16 hid_bios_key(u8 usage, u8 modifiers, u8 locks);
 struct transfer {
     struct device *d;
     struct pipe *p;

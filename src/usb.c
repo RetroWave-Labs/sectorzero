@@ -4,6 +4,8 @@ static struct host hosts[8];
 static struct device devices[24];
 static unsigned nh, nd;
 static u8 next_address = 1;
+static u16 queued[16];
+static unsigned queue_head, queued_count;
 static bool scanned;
 static u32 tag;
 static u8 config[512] ALIGN(16);
@@ -293,6 +295,7 @@ static void forget_devices(void)
     drive_count = keep;
     nd = 0;
     next_address = 1;
+    queue_head = queued_count = 0;
 }
 void usb_scan(void)
 {
@@ -377,11 +380,17 @@ bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
             return true;
     return false;
 }
-void usb_finish(int keep_device)
+bool usb_finish(int keep_device)
 {
+    bool keyboard_host[COUNT(hosts)] = {false}, have_keyboard = false;
+    for (unsigned i = 0; i < nd; i++)
+        if (devices[i].keyboard && devices[i].h->ready) {
+            keyboard_host[devices[i].h - hosts] = true;
+            have_keyboard = true;
+        }
     for (unsigned i = 0; i < nh; i++) {
         struct host *h = hosts + i;
-        if (!h->ready || (keep_device >= 0 && devices[keep_device].h == h))
+        if (!h->ready || keyboard_host[i] || (keep_device >= 0 && devices[keep_device].h == h))
             continue;
         if (h->type == EHCI) {
             wr(h, 0, 0);
@@ -393,6 +402,7 @@ void usb_finish(int keep_device)
             outw(h->base, 0);
         pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffff) & ~4u);
     }
+    return have_keyboard;
 }
 void usb_location(unsigned id)
 {
@@ -408,37 +418,72 @@ void usb_location(unsigned id)
         n[0] = '0' + p;
     say(n);
 }
-int usb_key(void)
+static u8 locks;
+extern u16 usb_shift_flags;
+
+static bool held(const u8 *keys, u8 code)
 {
-    static u32 next;
-    if (!expired(next))
-        return 0;
-    next = deadline(15);
-    for (unsigned i = 0; i < nd; i++)
-        if (devices[i].keyboard) {
-            struct device *d = devices + i;
-            u8 report[8];
-            if (transfer(d, &d->key, IN, report, 8, true) != 8)
+    for (unsigned i = 0; i < 6; i++)
+        if (keys[i] == code)
+            return true;
+    return false;
+}
+
+static void poll_keyboards(void)
+{
+    static u32 next_poll;
+    if (!expired(next_poll))
+        return;
+    next_poll = deadline(15);
+    for (unsigned i = 0; i < nd; i++) {
+        struct device *d = &devices[i];
+        /* Read a report only when all six new keys would fit. */
+        if (COUNT(queued) - queued_count < COUNT(d->held))
+            break;
+        if (!d->keyboard)
+            continue;
+        u8 report[8];
+        if (transfer(d, &d->key, IN, report, sizeof report, true) != sizeof report)
+            continue;
+        d->modifiers = report[0];
+        const u8 *keys = report + 2;
+        if (held(keys, 1) || held(keys, 2) || held(keys, 3))
+            continue; /* HID rollover or device error. Wait for a valid report. */
+        if (held(keys, 0x39) && !held(d->held, 0x39))
+            locks ^= 0x40; /* Caps Lock */
+        if (held(keys, 0x53) && !held(d->held, 0x53))
+            locks ^= 0x20; /* Num Lock */
+        for (unsigned j = 0; j < COUNT(d->held); j++) {
+            if (!keys[j] || held(d->held, keys[j]))
                 continue;
-            u8 code = report[2], prev = d->lastkey;
-            d->lastkey = code;
-            if (code == prev)
-                continue;
-            switch (code) {
-            case 0x52:
-                return KEY_UP;
-            case 0x51:
-                return KEY_DOWN;
-            case 0x28:
-                return '\r';
-            case 0x29:
-                return KEY_ESC;
-            case 0x15:
-                return 'r';
-            default:
-                if (code >= 0x1e && code <= 0x26)
-                    return '1' + code - 0x1e;
+            u16 key = hid_bios_key(keys[j], report[0], locks);
+            if (key) {
+                queued[(queue_head + queued_count) % COUNT(queued)] = key;
+                queued_count++;
             }
         }
-    return 0;
+        memcpy(d->held, keys, sizeof d->held);
+    }
+    u8 mods = 0;
+    for (unsigned i = 0; i < nd; i++)
+        mods |= devices[i].modifiers;
+    /* INT 16h AH=12h: low byte has combined Ctrl/Alt and individual
+       Shift keys; high byte distinguishes left and right Ctrl/Alt. */
+    usb_shift_flags = locks | (mods & 2) | ((mods >> 5) & 1) |
+                      ((mods & 0x11) ? 4 : 0) | ((mods & 0x44) ? 8 : 0) |
+                      ((mods & 1) << 8) | ((mods & 4) << 7) |
+                      ((mods & 0x10) << 6) | ((mods & 0x40) << 5);
+}
+
+u16 usb_bios_key(bool consume)
+{
+    poll_keyboards();
+    if (!queued_count)
+        return 0;
+    u16 key = queued[queue_head];
+    if (consume) {
+        queue_head = (queue_head + 1) % COUNT(queued);
+        queued_count--;
+    }
+    return key;
 }

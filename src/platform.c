@@ -182,6 +182,18 @@ void console_init(void)
     vga = video_entry >= 0xc0000 && video_entry < 0xe0000 && *(volatile u16 *)0xc0000 == 0xaa55;
     visit_pci(display);
 }
+static int menu_key(u16 key)
+{
+    u8 scan = key >> 8, ascii = key;
+    if (scan == 72)
+        return KEY_UP;
+    if (scan == 80)
+        return KEY_DOWN;
+    if (ascii == 27)
+        return KEY_ESC;
+    return ascii == 0xe0 ? 0 : ascii;
+}
+
 int get_key(void)
 {
     static unsigned state;
@@ -209,7 +221,7 @@ int get_key(void)
         state = 0;
         return KEY_ESC;
     }
-    int key = usb_key();
+    int key = menu_key(usb_bios_key(true));
     if (key)
         return key;
     if (vga) {
@@ -218,14 +230,7 @@ int get_key(void)
         if (!(regs.flags & 0x40)) {
             regs.a = 0;
             bios(0x16);
-            u8 scan = regs.a >> 8, ascii = regs.a;
-            if (scan == 72)
-                return KEY_UP;
-            if (scan == 80)
-                return KEY_DOWN;
-            if (ascii == 27)
-                return KEY_ESC;
-            return ascii;
+            return menu_key(regs.a);
         }
     }
     return 0;

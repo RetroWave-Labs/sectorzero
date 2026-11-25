@@ -4,6 +4,8 @@ Sector Zero is a text-mode boot manager for older x86 PCs with a legacy BIOS. St
 
 The same image supports VGA and a two-way serial console on COM1 (115200 8N1). VGA is optional. The serial path works without an i8042. After handoff, configure the next loader and OS for serial output too.
 
+A directly attached USB boot keyboard remains available to BIOS programs through INT 16h after selecting a drive. This lets you type a label or edit kernel arguments at the Syslinux `boot:` prompt, including when the keyboard and disk use different USB controllers. Sector Zero translates USB keys using the US layout.
+
 ## Build and run
 
 Build on Linux with GNU Make, GCC with 32-bit code generation, GNU binutils, NASM, Python 3, and xorriso.
@@ -54,4 +56,4 @@ python3 tests/boot.py --case openwrt --openwrt /path/to/openwrt-x86-geode-generi
 
 The OpenWrt test defaults to EHCI. Use `--openwrt-controller ohci` or `--openwrt-controller uhci` to select a USB 1.1 controller. Add `--log-dir build/test-logs` to keep the serial transcripts.
 
-The harness sends menu input, checks the first resident INT 13h read, and waits for OpenWrt preinit on COM1. The optical tests boot a second payload through ISOLINUX. Other cases exercise each entry image, BIOS CHS fallback, keyboard input, EHCI companion routing, disk remapping, write protection, and failed reads. The [hardware test matrix](ROADMAP.md#test-matrix) covers the ALIX 2D3, Advantech PCM-5825F, and Linutop 2.
+The harness sends menu input, checks the first resident INT 13h read, and waits for OpenWrt preinit on COM1. The `syslinux-usb-keyboard` case selects an EHCI disk with an OHCI keyboard, edits a label at the Syslinux prompt, and boots it. The optical tests boot a second payload through ISOLINUX. Other cases exercise each entry image, BIOS CHS fallback, keyboard input, EHCI companion routing, disk remapping, write protection, and failed reads. The [hardware test matrix](ROADMAP.md#test-matrix) covers the ALIX 2D3, Advantech PCM-5825F, and Linutop 2.

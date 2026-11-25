@@ -2,7 +2,7 @@
 
 struct drive drives[32];
 unsigned drive_count;
-extern u8 virtual_id, local_cd, disk_count, resident_end[];
+extern u8 virtual_id, local_cd, disk_count, resident_keyboard, resident_end[];
 void console_init(void);
 bool enable_a20(void);
 int get_key(void);
@@ -313,22 +313,22 @@ static bool boot(unsigned index, int part)
         memcpy((void *)jump_address, sector, 512);
     }
     say("Boot image read. Starting bootloader.\n");
-    usb_finish(selected.kind == USB_DISK || selected.kind == USB_CD ? selected.id : -1);
+    resident_keyboard = usb_finish(selected.kind == USB_DISK || selected.kind == USB_CD ? selected.id : -1);
     if (selected.kind == USB_DISK || selected.kind == USB_CD || selected.kind == RAM_DISK) {
         virtual_id = boot_drive = optical ? 0xe0 : 0x80;
         if (!optical && *(volatile u8 *)0x475 < 127)
             ++*(volatile u8 *)0x475;
         disk_count = *(volatile u8 *)0x475;
         first_read = true;
-        bios(0xf0);
     } else {
         boot_drive = selected.id;
         if (optical) {
             local_cd = 1;
             virtual_id = cd.drive = boot_drive;
-            bios(0xf0);
         }
     }
+    if (virtual_id || resident_keyboard)
+        bios(0xf0);
     bios(0xf1);
     return false;
 }
