@@ -98,6 +98,7 @@ void usb_menu_label(unsigned id, bool optical);
 u16 usb_bios_key(bool consume);
 enum { KEY_UP = 0x100, KEY_DOWN };
 enum { BIOS_DISK, USB_DISK, USB_CD, BIOS_CD, RAM_DISK };
+enum { ISO_VOLUME_ID_BYTES = 32 };
 extern u32 ram_start, ram_bytes;
 struct drive {
     u8 kind, id;
@@ -108,6 +109,8 @@ struct drive {
 extern struct drive drives[32];
 extern unsigned drive_count;
 bool read_blocks(const struct drive *, u32 lba, unsigned count, void *);
+bool probe_cd_volume(const struct drive *, char *name);
+void show_cd_name(const char *name);
 bool usb_read(unsigned dev, u32 lba, unsigned count, void *);
 void console_init(void);
 bool console_menu_begin(bool update, unsigned visible_rows);

@@ -46,6 +46,8 @@ BIOS disks show the model returned by INT 13h AH=25h and the hexadecimal drive n
 - **Local disk or CD.** Disks use BIOS EDD with a CHS fallback. A local CD needs firmware support for EDD optical reads.
 - **RAM disk.** An optional raw disk image passed as a Linux-protocol initrd can be chainloaded through the same read-only BIOS service. This also exercises the handoff independently of USB.
 
+For both BIOS and USB CD-ROMs, the menu shows the ISO 9660 volume label when available, for example `USB : CD-ROM RESCUE903 [EHCI port 1]`.
+
 The native drivers support EHCI, OHCI, UHCI, and directly attached HID boot keyboards. Use ports on the PC for both storage and keyboard. External hubs, xHCI, UEFI, El Torito floppy/hard-disk emulation, and disks that require SCSI READ CAPACITY(16) are outside this version. The read-only setting applies while using Sector Zero's BIOS interface. An OS with its own disk driver controls subsequent access.
 
 ## Diagnostic build

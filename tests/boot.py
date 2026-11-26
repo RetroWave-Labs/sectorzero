@@ -303,6 +303,8 @@ def isolinux_cd(tmp):
         "-as",
         "mkisofs",
         "-quiet",
+        "-V",
+        "SECTOR_ZERO_TEST",
         "-b",
         "isolinux.bin",
         "-no-emul-boot",
@@ -618,9 +620,9 @@ def main():
             if name in ("usb-cd", "local-cd"):
                 iso = isolinux_cd(tmp)
                 if name == "usb-cd":
-                    media, target = usb_args("ehci", iso, True), b"USB : CD-ROM "
+                    media, target = usb_args("ehci", iso, True), b"USB : CD-ROM SECTOR_ZERO_TEST [EHCI port 1]"
                 else:
-                    media, target = ["-cdrom", str(iso)], b"BIOS: CD-ROM [0xe0]"
+                    media, target = ["-cdrom", str(iso)], b"BIOS: CD-ROM SECTOR_ZERO_TEST [0xe0]"
                 success = b"ISOLINUX PAYLOAD OK"
             if name in ("disk-trace", "bad-trace", "ohci-queue-recovery", "late-ohci", "uhci-sector-error",
                         "keyboard-ehci", "keyboard-bios", "syslinux-keyboard-trace", "syslinux-uhci-keyboard"):

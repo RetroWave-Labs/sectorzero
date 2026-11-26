@@ -286,6 +286,8 @@ static bool publish(struct device *d)
             format_storage_name(d->storage_name, info);
             drives[drive_count++] = (struct drive){type == 5 ? USB_CD : USB_DISK, d - devices, size,
                                                    (u64)last + 1, false};
+            if (type == 5)
+                probe_cd_volume(&drives[drive_count - 1], d->storage_name);
             return true;
         }
         u8 sense[18];
@@ -592,12 +594,10 @@ bool usb_finish(int keep_device)
 void usb_menu_label(unsigned id, bool optical)
 {
     const struct device *d = devices + id;
-    if (d->storage_name[0]) {
-        if (optical)
-            say("CD-ROM ");
-        say(d->storage_name);
-    } else
-        say(optical ? "CD-ROM" : "Disk");
+    if (optical)
+        show_cd_name(d->storage_name);
+    else
+        say(d->storage_name[0] ? d->storage_name : "Disk");
     say(" [");
     say(host_name(d->h->type));
     say(" port ");

@@ -32,6 +32,8 @@ static u8 sector[2048] ALIGN(16);
 static u8 local_buffer[2048] ALIGN(16);
 enum { ATA_MODEL_BYTES = 40 };
 static char bios_models[8][ATA_MODEL_BYTES + 1]; /* indexed by DL - 80h */
+static char bios_cd_labels[4][ISO_VOLUME_ID_BYTES + 1]; /* indexed by DL - E0h */
+enum { ISO_FIRST_DESCRIPTOR = 16, ISO_DESCRIPTOR_LIMIT = 64 };
 
 static void *farptr(u16 seg, u16 off)
 {
@@ -86,7 +88,7 @@ static void find_bios(u8 id, bool optical)
             if (p.size != (optical ? 2048 : 512) || !p.blocks)
                 return;
             struct drive found = {optical ? BIOS_CD : BIOS_DISK, id, p.size, p.blocks, true};
-            if (!optical || read_blocks(&found, 16, 1, sector))
+            if (!optical || probe_cd_volume(&found, bios_cd_labels[id - 0xe0]))
                 drives[drive_count++] = found;
             return;
         }
@@ -260,16 +262,47 @@ void service(void)
     regs.flags = status ? 1 : 0;
     last_status = status;
 }
+static bool iso_descriptor(void)
+{
+    return sector[1] == 'C' && sector[2] == 'D' && sector[3] == '0' &&
+           sector[4] == '0' && sector[5] == '1';
+}
+
+/* A readable first sector still identifies media when no ISO label is available.
+   Keep the caller's fallback name unless the primary descriptor supplies one. */
+bool probe_cd_volume(const struct drive *d, char *name)
+{
+    for (unsigned lba = ISO_FIRST_DESCRIPTOR; lba < ISO_DESCRIPTOR_LIMIT; lba++) {
+        if (!read_blocks(d, lba, 1, sector))
+            return lba != ISO_FIRST_DESCRIPTOR;
+        if (!iso_descriptor() || sector[0] == 255)
+            break;
+        if (sector[0] != 1 || sector[6] != 1)
+            continue;
+
+        const u8 *id = sector + 40;
+        unsigned len = ISO_VOLUME_ID_BYTES;
+        while (len && (id[len - 1] == ' ' || id[len - 1] == 0))
+            len--;
+        for (unsigned i = 0; i < len; i++)
+            if (id[i] < ' ' || id[i] > '~')
+                return true;
+        if (len) {
+            memcpy(name, id, len);
+            name[len] = 0;
+        }
+        break;
+    }
+    return true;
+}
+
 static bool optical_boot(const struct drive *d)
 {
     u32 catalog = 0;
-    for (unsigned i = 16; i < 64; i++) {
+    for (unsigned i = ISO_FIRST_DESCRIPTOR; i < ISO_DESCRIPTOR_LIMIT; i++) {
         if (!read_blocks(d, i, 1, sector))
             return false;
-        if (sector[1] != 'C' || sector[2] != 'D' || sector[3] != '0' || sector[4] != '0' ||
-            sector[5] != '1')
-            return false;
-        if (sector[0] == 255)
+        if (!iso_descriptor() || sector[0] == 255)
             return false;
         const char *id = "EL TORITO SPECIFICATION";
         unsigned j = 0;
@@ -372,6 +405,15 @@ static const char *boot(unsigned index, int part)
     bios(0xf1);
     return "bootloader handoff returned.";
 }
+void show_cd_name(const char *name)
+{
+    say("CD-ROM");
+    if (*name) {
+        say(" ");
+        say(name);
+    }
+}
+
 static void show_drive(unsigned i, bool selected, int part)
 {
     say(selected ? " > " : "   ");
@@ -386,15 +428,18 @@ static void show_drive(unsigned i, bool selected, int part)
         say("RAM : Disk");
         break;
     case BIOS_DISK:
-    case BIOS_CD: {
-        const char *model = d->kind == BIOS_CD ? "CD-ROM" : bios_models[d->id - 0x80];
+    case BIOS_CD:
         say("BIOS: ");
-        say(*model ? model : "Disk");
+        if (d->kind == BIOS_CD)
+            show_cd_name(bios_cd_labels[d->id - 0xe0]);
+        else {
+            const char *model = bios_models[d->id - 0x80];
+            say(*model ? model : "Disk");
+        }
         say(" [0x");
         hex(d->id, 2);
         say("]");
         break;
-    }
     }
     if (selected && part >= 0) {
         char name[] = "  partition 1";
@@ -451,7 +496,7 @@ void menu(void)
     for (unsigned i = 0; i < drive_count; i++)
         if (drives[i].kind == BIOS_DISK)
             read_bios_model(drives[i].id);
-    for (unsigned i = 0; i < 4; i++)
+    for (unsigned i = 0; i < COUNT(bios_cd_labels); i++)
         find_bios(0xe0 + i, true);
     if (extended)
         usb_scan(true);
