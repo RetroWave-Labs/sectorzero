@@ -444,8 +444,12 @@ def main():
                 )
                 with legacy.open("ab") as f:
                     f.truncate(2 << 20)
-                start, target = "chs", b"BIOS: Disk"
-                media = ["-drive", f"file={legacy},format=raw,if=ide"]
+                start, target = "chs", b"BIOS: Fixture CF [0x80]"
+                third = tmp / "third.img"
+                shutil.copyfile(disk, third)
+                media = ["-drive", f"file={legacy},format=raw,if=ide",
+                         "-drive", f"file={disk},format=raw,if=ide",
+                         "-drive", f"file={third},format=raw,if=ide"]
             if name in CONTROLLERS:
                 media = usb_args(name, disk)
                 target = b"USB : "
@@ -657,6 +661,14 @@ def main():
                             guest.wait(MENU)
                             guest.send(b"r")
                 menu = guest.wait(MENU, 35)
+                if name == "chs":
+                    rows = (b" > BIOS: Fixture CF [0x80]\r\n"
+                            b"   BIOS: Fixture IDE 81 [0x81]\r\n"
+                            b"   BIOS: Disk [0x82]\r\n")
+                    assert rows in menu, menu
+                    guest.send(b"r")
+                    menu = guest.wait(MENU)
+                    assert rows in menu, menu
                 if name == "serial-menu":
                     assert b" > BIOS: Disk [0x80]\r\n   BIOS: Disk [0x81]" in menu
                     for key, drive, partition in [

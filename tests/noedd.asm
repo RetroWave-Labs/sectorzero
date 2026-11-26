@@ -1,4 +1,4 @@
-; Test fixture: a BIOS that supports CHS on drive 80h but has no EDD.
+; Test firmware: drive 80h is CHS only, other disks retain SeaBIOS EDD.
 bits 16
 org 0
     cli
@@ -25,6 +25,8 @@ org 0
     push word 0
     retf
 handler:
+    cmp ah,0x25
+    je .identify
     cmp dl,0x80
     jne .chain
     cmp ah,0x41
@@ -37,6 +39,42 @@ handler:
     iret
 .chain:
     jmp far [cs:original-handler]
+.identify:
+    cmp dl,0x80
+    jb .chain
+    cmp dl,0x82
+    je .success                 ; firmware reports success but supplies no data
+    ja .chain
+    push si
+    push di
+    push cx
+    mov si,.first_model-handler
+    cmp dl,0x80
+    je .copy
+    mov si,.second_model-handler
+.copy:
+    lea di,[bx+2*27]
+    mov cx,20
+    cld
+.word:
+    cs lodsw
+    xchg al,ah
+    stosw
+    loop .word
+    pop cx
+    pop di
+    pop si
+.success:
+    xor ah,ah
+    push bp
+    mov bp,sp
+    and word [ss:bp+6],~1
+    pop bp
+    iret
+.first_model:  db '  Fixture CF'
+    times 40-($-.first_model) db ' '
+.second_model: db 'Fixture IDE 81'
+    times 40-($-.second_model) db 0
 original: dd 0
 end:
 align 16,db 0

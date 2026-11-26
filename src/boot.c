@@ -30,6 +30,8 @@ struct cdstatus {
 static struct cdstatus cd;
 static u8 sector[2048] ALIGN(16);
 static u8 local_buffer[2048] ALIGN(16);
+enum { ATA_MODEL_BYTES = 40 };
+static char bios_models[8][ATA_MODEL_BYTES + 1]; /* indexed by DL - 80h */
 
 static void *farptr(u16 seg, u16 off)
 {
@@ -41,6 +43,31 @@ static bool disk_bios(u8 id, unsigned fn)
     regs.d = id;
     bios(0x13);
     return !(regs.flags & 1);
+}
+static void read_bios_model(u8 id)
+{
+    memset(local_buffer, 0, 512);
+    regs = (struct regs){.es = phys(local_buffer) >> 4, .b = phys(local_buffer) & 15};
+    if (!disk_bios(id, 0x25) || (regs.a & 0xff00))
+        return;
+
+    /* ATA IDENTIFY words 27..46 store the first character in the high byte. */
+    char *model = bios_models[id - 0x80];
+    unsigned len = 0;
+    for (unsigned i = 0; i < ATA_MODEL_BYTES; i++) {
+        u8 c = local_buffer[2 * 27 + (i ^ 1)];
+        if (!c)
+            break;
+        if (c < ' ' || c > '~') {
+            len = 0;
+            break;
+        }
+        if (len || c != ' ')
+            model[len++] = c;
+    }
+    while (len && model[len - 1] == ' ')
+        len--;
+    model[len] = 0;
 }
 static bool edd(u8 id)
 {
@@ -359,11 +386,15 @@ static void show_drive(unsigned i, bool selected, int part)
         say("RAM : Disk");
         break;
     case BIOS_DISK:
-    case BIOS_CD:
-        say(d->kind == BIOS_CD ? "BIOS: CD-ROM [0x" : "BIOS: Disk [0x");
+    case BIOS_CD: {
+        const char *model = d->kind == BIOS_CD ? "CD-ROM" : bios_models[d->id - 0x80];
+        say("BIOS: ");
+        say(*model ? model : "Disk");
+        say(" [0x");
         hex(d->id, 2);
         say("]");
         break;
+    }
     }
     if (selected && part >= 0) {
         char name[] = "  partition 1";
@@ -413,10 +444,13 @@ void menu(void)
     if (extended && ram_start >= 0x100000 && ram_bytes >= 512 && ram_start + ram_bytes >= ram_start)
         drives[drive_count++] = (struct drive){RAM_DISK, 0, 512, ram_bytes / 512, false};
     unsigned count = *(volatile u8 *)0x475;
-    if (count > 8)
-        count = 8;
+    if (count > COUNT(bios_models))
+        count = COUNT(bios_models);
     for (unsigned i = 0; i < count; i++)
         find_bios(0x80 + i, false);
+    for (unsigned i = 0; i < drive_count; i++)
+        if (drives[i].kind == BIOS_DISK)
+            read_bios_model(drives[i].id);
     for (unsigned i = 0; i < 4; i++)
         find_bios(0xe0 + i, true);
     if (extended)
