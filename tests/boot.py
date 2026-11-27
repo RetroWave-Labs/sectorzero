@@ -27,6 +27,9 @@ CASES = [
     "floppy",
     "cd",
     "rom",
+    "rom-hotkey-timeout",
+    "rom-hotkey-serial",
+    "rom-hotkey-keyboard",
     "pxe",
     "pxelinux",
     "lpxelinux-reboot",
@@ -199,6 +202,12 @@ def entry(kind, tmp, cmdline=""):
         return ["-cdrom", str(BUILD / "sectorzero.iso"), "-boot", "d"]
     if kind == "rom":
         return ["-option-rom", str(BUILD / "sectorzero.rom"), "-nic", "none"]
+    if kind == "rom-hotkey":
+        rom = tmp / "e1000.rom"
+        run("nasm", "-DROM_HOTKEY", "-DPCI_VENDOR=0x8086", "-DPCI_DEVICE=0x100e",
+            "-f", "bin", ROOT / "boot/rom.asm", "-o", rom)
+        run("python3", ROOT / "tools/rom.py", rom)
+        return ["-netdev", "user,id=n,restrict=on", "-device", f"e1000,netdev=n,romfile={rom}"]
     if kind in ("pxelinux", "lpxelinux-reboot"):
         tftp = tmp / "tftp"
         tftp.mkdir(exist_ok=True)
@@ -436,7 +445,9 @@ def main():
             start = (
                 name if name in {"floppy", "cd", "rom", "pxe", "pxelinux", "lpxelinux-reboot"} else "linux"
             )
-            if name == "local":
+            if name.startswith("rom-hotkey-"):
+                start = "rom-hotkey"
+            if name == "local" or start == "rom-hotkey":
                 media = ["-drive", f"file={disk},format=raw,if=ide"]
                 target = b"BIOS: Disk"
             if name in ("bios-usb", "bios-usb-second", "bios-usb-ambiguous"):
@@ -675,12 +686,28 @@ def main():
                 entry(start, tmp, cmdline) + media,
                 tmp,
                 vga=(name.startswith("keyboard-") or syslinux_keyboard
-                     or name in ("disk-trace", "scan-progress", "usb-names", "serial-menu")),
-                ps2=name in ("keyboard-bios", "hid-actions-i8042"),
+                     or name in ("disk-trace", "scan-progress", "usb-names", "serial-menu", "rom-hotkey-keyboard")),
+                ps2=name in ("keyboard-bios", "hid-actions-i8042", "rom-hotkey-keyboard"),
                 reboot=hid_actions or network_reboot or name == "serial-reboot",
                 serial_index=1 if name == "serial-append" else 0,
             )
             try:
+                if start == "rom-hotkey":
+                    guest.wait(b"Press 0 for boot menu (2s)")
+                    if name == "rom-hotkey-timeout":
+                        began = time.monotonic()
+                        guest.wait(success, 8)
+                        assert time.monotonic() - began >= 1.5
+                        assert STARTUP not in guest.log
+                        print("PASS", name, flush=True)
+                        continue
+                    if name == "rom-hotkey-keyboard":
+                        screen = tmp / "prompt.vga"
+                        guest.command("pmemsave", val=0xb8000, size=80 * 25 * 2, filename=str(screen))
+                        assert b"Press 0 for boot menu" in screen.read_bytes()[::2]
+                        guest.press("0")
+                    else:
+                        guest.send(b"0")
                 if network_reboot:
                     launch_from_network_menu(guest)
                     boot_usb_prompt(guest, guest.wait(MENU, 35))

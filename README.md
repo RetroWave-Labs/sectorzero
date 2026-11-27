@@ -28,6 +28,11 @@ Use a bootable disk image for `stick.img`. Arrow keys move the selection in plac
 | `sectorzero.img` | A 1.44 MB BIOS floppy image. |
 | `sectorzero.iso` | A bootable El Torito CD image. |
 | `sectorzero.rom` | A self-contained PCI option ROM with a PnP boot entry. The default PCI IDs are for development. Build for a particular card with `make PCI_VENDOR=0xNNNN PCI_DEVICE=0xNNNN` using its actual IDs. Check its ROM capacity and firmware support. |
+| `sectorzero-hotkey.rom` | Optional legacy ROM for firmware without a selectable boot entry. Build with `make build/sectorzero-hotkey.rom PCI_VENDOR=0xNNNN PCI_DEVICE=0xNNNN`. Set `PCI_CLASS` to the carrier's 24-bit class code if it differs from Ethernet. |
+
+The legacy ROM prompts for two seconds when the BIOS initializes it. Press **0** on a BIOS keyboard or on COM1
+at 115200 8N1. On timeout the BIOS continues its boot order. On selection the ROM lets POST finish, then starts
+Sector Zero when the firmware invokes INT 19h. A USB keyboard at this prompt requires firmware keyboard support.
 
 Example PXELINUX entry with both loaders using COM2 at 57600 baud:
 

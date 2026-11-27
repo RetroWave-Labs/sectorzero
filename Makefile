@@ -4,6 +4,7 @@ NASM = nasm
 CFLAGS = -m32 -march=i486 -Os -std=gnu11 -ffreestanding -fPIE -fvisibility=hidden -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fno-jump-tables -fno-tree-switch-conversion -Wall -Wextra -Werror -Wno-array-bounds -MMD -MP
 PCI_VENDOR ?= 0x1234
 PCI_DEVICE ?= 0x1111
+PCI_CLASS ?= 0x020000
 OBJECTS = $(patsubst src/%.c,build/%.o,$(wildcard src/*.c))
 TRACE_OBJECTS = $(patsubst build/%.o,build/trace/%.o,$(OBJECTS)) build/trace/vga.o
 
@@ -48,7 +49,10 @@ build/cd/boot.img: boot/cd.asm build/sectorzero.bin
 build/sectorzero.iso: build/cd/boot.img
 	xorriso -as mkisofs -quiet -V SECTORZERO -b boot.img -no-emul-boot -boot-load-size $$(($$(stat -c %s $<) / 512)) -o $@ build/cd
 build/sectorzero.rom: boot/rom.asm tools/rom.py build/sectorzero.bin FORCE
-	$(NASM) -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -f bin -o $@ $<
+	$(NASM) -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -DPCI_CLASS=$(PCI_CLASS) -f bin -o $@ $<
+	python3 tools/rom.py $@
+build/sectorzero-hotkey.rom: boot/rom.asm boot/rom-hotkey.inc tools/rom.py build/sectorzero.bin FORCE
+	$(NASM) -DROM_HOTKEY -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -DPCI_CLASS=$(PCI_CLASS) -f bin -o $@ $<
 	python3 tools/rom.py $@
 test: all
 	python3 tests/boot.py
