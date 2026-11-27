@@ -693,26 +693,29 @@ def main():
             )
             try:
                 if start == "rom-hotkey":
-                    prompt = b"Press 0 for boot menu: 3"
-                    selected = b"Sector Zero selected. Boot menu opens after POST."
-                    guest.wait(prompt)
+                    prompt = b"Press 0 for boot menu: "
+                    selected = b"Boot menu opens after POST"
+                    guest.wait(prompt + b"2")
                     if name == "rom-hotkey-timeout":
                         began = time.monotonic()
-                        guest.wait(b" 2 1\r\n", 6)
+                        assert guest.wait(b"\r\n", 6) == b"\b1"
+                        assert time.monotonic() - began >= 1.5
                         guest.wait(success, 8)
-                        assert time.monotonic() - began >= 2.5
                         assert selected not in guest.log and STARTUP not in guest.log
                         print("PASS", name, flush=True)
                         continue
                     if name == "rom-hotkey-keyboard":
+                        assert guest.wait(b"\b1") == b""
                         screen = tmp / "prompt.vga"
                         guest.command("pmemsave", val=0xb8000, size=80 * 25 * 2, filename=str(screen))
-                        assert prompt in screen.read_bytes()[::2]
+                        assert prompt + b"1 " in screen.read_bytes()[::2]
                         guest.press("0")
                     else:
-                        guest.wait(b" 2 1")
                         guest.send(b"0")
-                    assert guest.wait(selected + b"\r\n") == b"\r\n"
+                    assert guest.wait(selected + b"\r\n") == b"\b"
+                    if name == "rom-hotkey-keyboard":
+                        guest.command("pmemsave", val=0xb8000, size=80 * 25 * 2, filename=str(screen))
+                        assert prompt + selected in screen.read_bytes()[::2]
                 if network_reboot:
                     launch_from_network_menu(guest)
                     boot_usb_prompt(guest, guest.wait(MENU, 35))

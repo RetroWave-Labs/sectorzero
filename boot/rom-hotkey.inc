@@ -15,11 +15,9 @@ hotkey_init:
     push cx
     mov si,prompt
     call put_string
-    mov bl,'3'
+    mov bl,'2'
     mov si,[0x46c]
 .second:
-    mov al,' '
-    call put_char
     mov al,bl
     call put_char
     mov di,18                   ; BIOS ticks per second, approximately
@@ -68,8 +66,10 @@ hotkey_init:
 .next_second:
     dec bl
     cmp bl,'0'
-    jne .second
-    jmp .newline
+    je .newline
+    mov al,8                    ; overwrite the digit on VGA and serial
+    call put_char
+    jmp .second
 .arm:
     cli
     mov ax,[0x413]              ; POST can reuse the option ROM shadow after INIT
@@ -229,9 +229,9 @@ put_char:
     popa
     ret
 
-prompt:      db 13,10,"Sector Zero Boot Loader - Press 0 for boot menu:",0
-selected:    db 13,10,"Sector Zero selected. Boot menu opens after POST.",0
-unavailable: db 13,10,"Sector Zero unavailable.",0
+prompt:      db 13,10,"Sector Zero Boot Loader - Press 0 for boot menu: ",0
+selected:    db 8,"Boot menu opens after POST",0
+unavailable: db 8,"Sector Zero unavailable.",0
 
 ; This stub executes from offset zero in conventional RAM. The ROM may be
 ; read-only. On first use leave a far jump to the previous hook in case a
