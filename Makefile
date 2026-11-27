@@ -12,8 +12,10 @@ all: build/sectorzero.lkrn build/sectorzero.pxe build/sectorzero.img build/secto
 
 build:
 	mkdir -p $@
+build/boot.o build/trace/boot.o: private override CPPFLAGS += -DSECTORZERO_VERSION='"$(file <VERSION)"'
+build/boot.o build/trace/boot.o: VERSION
 build/%.o: src/%.c | build
-	$(CC) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 build/entry.o: src/entry.asm | build
 	$(NASM) -f elf32 -o $@ $<
 build/sectorzero.elf: build/entry.o $(OBJECTS) core.ld
@@ -27,9 +29,9 @@ build/sectorzero-usb11.lkrn: boot/linux.asm build/sectorzero.bin
 build/trace:
 	mkdir -p $@
 build/trace/%.o: src/%.c | build/trace
-	$(CC) $(CFLAGS) -DSECTORZERO_DEBUG -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DSECTORZERO_DEBUG -c -o $@ $<
 build/trace/vga.o: diag/vga.c | build/trace
-	$(CC) $(CFLAGS) -DSECTORZERO_DEBUG -Isrc -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DSECTORZERO_DEBUG -Isrc -c -o $@ $<
 build/trace/sectorzero.elf: build/entry.o $(TRACE_OBJECTS) core.ld
 	$(LD) -m elf_i386 -static --no-relax -z noexecstack -T core.ld -o $@ $(filter %.o,$^)
 build/trace/sectorzero.bin: build/trace/sectorzero.elf

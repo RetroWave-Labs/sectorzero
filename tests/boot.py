@@ -16,6 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
+BANNER = b"Sector Zero " + (ROOT / "VERSION").read_bytes().strip()
+STARTUP = BANNER + b" starting"
 MENU = b"\x1b[?7h"  # terminal wrapping restored after a complete menu update
 SYSMODS = Path("/usr/lib/syslinux/modules/bios")
 CONTROLLERS = {"ehci": "usb-ehci", "ohci": "pci-ohci", "uhci": "piix3-usb-uhci"}
@@ -335,7 +337,7 @@ def launch_from_network_menu(guest):
     guest.wait(b"Launch Sector Zero")
     guest.press("down")
     guest.press("ret")
-    guest.wait(b"Sector Zero starting")
+    guest.wait(STARTUP)
 
 
 def boot_usb_prompt(guest, menu):
@@ -358,9 +360,9 @@ def check_hid_actions(guest):
     for chord in ("delete", "ctrl-delete", "alt-delete"):
         guest.press(chord)
     guest.send(b"1")
-    assert b"Sector Zero starting" not in guest.wait(MENU)
+    assert STARTUP not in guest.wait(MENU)
     guest.press("ctrl-alt-delete")
-    guest.wait(b"Sector Zero starting")
+    guest.wait(STARTUP)
     menu = guest.wait(MENU)
     select_drive(guest, menu, b"USB : ")
     guest.wait(b"boot:")
@@ -379,7 +381,7 @@ def check_hid_actions(guest):
     guest.press("k")
     assert guest.wait(b"k") == b"", "character repeated after release"
     guest.press("ctrl_r-alt_r-kp_decimal")
-    guest.wait(b"Sector Zero starting")
+    guest.wait(STARTUP)
     assert b"USB : " in guest.wait(MENU)
     guest.key_event("down", True)
     guest.wait(MENU)
@@ -672,6 +674,7 @@ def main():
                     menu = guest.wait(MENU)
                     assert rows in menu, menu
                 if name == "serial-menu":
+                    assert STARTUP + b"\r\n" in menu and b"\r\n" + BANNER + b"\r\n" in menu
                     assert b" > BIOS: Disk [0x80]\r\n   BIOS: Disk [0x81]" in menu
                     for key, drive, partition in [
                         (b"\x1b[A", 0x81, False), (b"p", 0x81, True),
@@ -690,7 +693,7 @@ def main():
                         chars = screen.read_bytes()[::2]
                         lines = [chars[i:i + 80].rstrip() for i in range(0, len(chars), 80)]
                         assert [line for line in lines if b"> BIOS: Disk" in line] == [row]
-                        assert lines.count(b"Sector Zero") == 1
+                        assert lines.count(BANNER) == 1
                         assert sum(b"  partition" in line for line in lines) == int(partition)
                     guest.send(b"\r")
                     guest.wait(success)
@@ -716,7 +719,7 @@ def main():
                         assert b" > " not in menu
                         guest.send(key)
                         guest.wait(b"Rebooting...")
-                        guest.wait(b"Sector Zero starting")
+                        guest.wait(STARTUP)
                         menu = guest.wait(MENU)
                 elif hid_actions:
                     check_hid_actions(guest)

@@ -1,6 +1,8 @@
 #include "core.h"
 #include "debug.h"
 
+#define BANNER "Sector Zero " SECTORZERO_VERSION
+
 struct drive drives[32];
 unsigned drive_count;
 extern u8 virtual_id, local_cd, disk_count, resident_keyboard, resident_end[];
@@ -463,7 +465,7 @@ static void show(unsigned pos, int part, unsigned previous)
     unsigned first = first_menu_drive(pos, rows);
     bool update = console_menu_begin(previous < drive_count, rows);
     if (!update)
-        say("\nSector Zero\n");
+        say("\n" BANNER "\n");
     bool same_page = update && first_menu_drive(previous, rows) == first;
     for (unsigned i = first; i < first + rows; i++) {
         if (same_page && i != previous && i != pos)
@@ -482,7 +484,7 @@ void menu(void)
 {
     timer_init();
     console_init();
-    say("\nSector Zero starting\n");
+    say("\n" BANNER " starting\n");
     debug_puts("VGA disk trace enabled\n");
     scan_progress_begin("Scanning devices ");
     bool extended = enable_a20();
