@@ -103,17 +103,63 @@ static void find_bios(u8 id, bool optical)
     if (spt)
         drives[drive_count++] = (struct drive){BIOS_DISK, id, 512, cyl * heads * spt, false};
 }
-static bool local_read(const struct drive *d, u32 lba, void *out)
+static bool read_edd_sector(u8 id, u32 lba)
 {
     struct dap packet = {16, 0, 1, phys(local_buffer) & 15, phys(local_buffer) >> 4, lba};
+    regs.ds = phys(&packet) >> 4;
+    regs.si = phys(&packet) & 15;
+    return disk_bios(id, 0x42);
+}
+static bool read_chs_sector(u8 id, u16 cx, u8 head)
+{
+    regs.a = 0x0201;
+    regs.c = cx;
+    regs.d = (head << 8) | id;
+    regs.es = phys(local_buffer) >> 4;
+    regs.b = phys(local_buffer) & 15;
+    bios(0x13);
+    return !(regs.flags & 1);
+}
+#ifdef SECTORZERO_DEBUG
+static struct {
+    bool ok;
+    u8 status;
+    u32 signature;
+} bios_mbr[COUNT(bios_models)];
+static void probe_bios_mbr(const struct drive *d)
+{
+    unsigned slot = d->id - 0x80;
+    bios_mbr[slot].ok = d->edd ? read_edd_sector(d->id, 0) : read_chs_sector(d->id, 1, 0);
+    bios_mbr[slot].status = regs.a >> 8;
+    if (bios_mbr[slot].ok)
+        memcpy(&bios_mbr[slot].signature, local_buffer + 440, sizeof(u32));
+}
+static void show_bios_mbr(const struct drive *d)
+{
+    unsigned slot = d->id - 0x80;
+    say("BIOS pre-USB DL=");
+    hex(d->id, 2);
+    say(d->edd ? " EDD" : " CHS");
+    if (bios_mbr[slot].ok)
+        debug_field(" MBR ID ", bios_mbr[slot].signature);
+    else {
+        say(" LBA0 failed AH=");
+        hex(bios_mbr[slot].status, 2);
+    }
+    say("\n");
+}
+#endif
+static bool local_read(const struct drive *d, u32 lba, void *out)
+{
     if (d->edd) {
         for (int i = 0; i < 2; i++) {
-            packet.count = 1;
-            regs.ds = phys(&packet) >> 4;
-            regs.si = phys(&packet) & 15;
-            if (disk_bios(d->id, 0x42)) {
+            if (read_edd_sector(d->id, lba)) {
                 memcpy(out, local_buffer, d->block);
                 return true;
+            }
+            if (!lba && !i) {
+                debug_field("BIOS EDD LBA0 failed AH=", (u8)(regs.a >> 8));
+                debug_puts("\n");
             }
             disk_bios(d->id, 0);
         }
@@ -127,15 +173,14 @@ static bool local_read(const struct drive *d, u32 lba, void *out)
     if (cyl > 1023)
         return false;
     for (unsigned i = 0; i < 2; i++) {
-        regs.a = 0x0201;
-        regs.c = ((cyl & 255) << 8) | ((cyl >> 2) & 0xc0) | (lba % spt + 1);
-        regs.d = ((track % heads) << 8) | d->id;
-        regs.es = phys(local_buffer) >> 4;
-        regs.b = phys(local_buffer) & 15;
-        bios(0x13);
-        if (!(regs.flags & 1)) {
+        u16 cx = ((cyl & 255) << 8) | ((cyl >> 2) & 0xc0) | (lba % spt + 1);
+        if (read_chs_sector(d->id, cx, track % heads)) {
             memcpy(out, local_buffer, 512);
             return true;
+        }
+        if (!lba && !i) {
+            debug_field("BIOS CHS LBA0 failed AH=", (u8)(regs.a >> 8));
+            debug_puts("\n");
         }
         disk_bios(d->id, 0);
     }
@@ -492,8 +537,12 @@ void menu(void)
     for (unsigned i = 0; i < count; i++)
         find_bios(0x80 + i, false);
     for (unsigned i = 0; i < drive_count; i++)
-        if (drives[i].kind == BIOS_DISK)
+        if (drives[i].kind == BIOS_DISK) {
             read_bios_model(drives[i].id);
+#ifdef SECTORZERO_DEBUG
+            probe_bios_mbr(&drives[i]);
+#endif
+        }
     for (unsigned i = 0; i < COUNT(bios_cd_labels); i++)
         find_bios(0xe0 + i, true);
     if (extended)
@@ -501,6 +550,11 @@ void menu(void)
     else
         say("A20 unavailable. BIOS drives only.\n");
     scan_progress_end();
+#ifdef SECTORZERO_DEBUG
+    for (unsigned i = 0; i < drive_count; i++)
+        if (drives[i].kind == BIOS_DISK)
+            show_bios_mbr(&drives[i]);
+#endif
     unsigned pos = 0;
     int part = -1;
     show(pos, part, drive_count);

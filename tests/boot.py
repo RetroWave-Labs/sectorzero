@@ -582,6 +582,8 @@ def main():
                 existing = tmp / "existing.img"
                 shutil.copy(disk, existing)
                 with existing.open("r+b") as f:
+                    f.seek(440)
+                    f.write(struct.pack("<I", 0x1234ABCD))
                     f.seek(512)
                     f.write(b"BIOS")
                 media = [
@@ -1021,6 +1023,7 @@ def main():
                         guest.wait(b"first INT 13h read")
                     guest.wait(success, 80)
                     if name == "disk-trace":
+                        assert b"BIOS pre-USB DL=80 EDD MBR ID 1234abcd" in menu, menu
                         screen = tmp / "trace.vga"
                         guest.command("pmemsave", val=0xb8000, size=3 * 160, filename=str(screen))
                         chars = screen.read_bytes()[::2]
