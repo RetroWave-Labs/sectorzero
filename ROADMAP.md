@@ -53,7 +53,7 @@ On the Linutop 2, the operator timed `geode.krn` (11,502,080 bytes) from Syslinu
 | Sector Zero, normal build | 86 s | 85–86 s |
 | Board BIOS | 19 s | 23 s |
 
-Syslinux printed `ok` within about 1–2 seconds. The operator unplugged the Kingston immediately after `ok` and the kernel still started after the usual pause.
+With Sector Zero, Syslinux printed `ok` within about 1–2 seconds. The operator unplugged the Kingston immediately after `ok` and the kernel still started after the usual pause. All six Syslinux handoff messages showed BIOS tick 896962. The pause followed `starting final memory moves` and ended at the first Linux early-console message. With direct BIOS boot from the Kingston, the roughly 20-second wait preceded `ok`. The Linutop's CMOS reports zero floppy drives. Syslinux still issues an INT 13h reset of drive 00h during BIOS cleanup, before the final memory moves.
 
 Record emulator and physical results separately. The ECS board adds an Athlon XP to the three Geode platforms. Native UHCI boot has been verified in QEMU and on the ECS board.
 
