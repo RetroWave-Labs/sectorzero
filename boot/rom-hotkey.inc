@@ -230,7 +230,7 @@ put_char:
     ret
 
 prompt:      db 13,10,"Sector Zero Boot Loader - Press 0 for boot menu: ",0
-selected:    db 8,"Boot menu opens after POST",0
+selected:    db 8,"Boot menu selected!",0
 unavailable: db 8,"Sector Zero unavailable.",0
 
 ; This stub executes from offset zero in conventional RAM. The ROM may be

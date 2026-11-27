@@ -694,7 +694,7 @@ def main():
             try:
                 if start == "rom-hotkey":
                     prompt = b"Press 0 for boot menu: "
-                    selected = b"Boot menu opens after POST"
+                    selected = b"Boot menu selected!"
                     guest.wait(prompt + b"2")
                     if name == "rom-hotkey-timeout":
                         began = time.monotonic()
