@@ -698,7 +698,7 @@ def main():
                     guest.wait(prompt + b"2")
                     if name == "rom-hotkey-timeout":
                         began = time.monotonic()
-                        assert guest.wait(b"\r\n", 6) == b"\b1"
+                        assert guest.wait(b"\r\n", 6) == b"\b1\b0"
                         assert time.monotonic() - began >= 1.5
                         guest.wait(success, 8)
                         assert selected not in guest.log and STARTUP not in guest.log

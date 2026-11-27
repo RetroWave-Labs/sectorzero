@@ -20,6 +20,8 @@ hotkey_init:
 .second:
     mov al,bl
     call put_char
+    cmp bl,'0'
+    je .newline
     mov di,18                   ; BIOS ticks per second, approximately
     mov ecx,0x100000            ; bounded even if POST has masked IRQ0
 .poll:
@@ -65,8 +67,6 @@ hotkey_init:
     jnz .poll
 .next_second:
     dec bl
-    cmp bl,'0'
-    je .newline
     mov al,8                    ; overwrite the digit on VGA and serial
     call put_char
     jmp .second
