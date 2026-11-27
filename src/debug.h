@@ -13,7 +13,8 @@ static inline void debug_field(const char *label, u32 value)
 struct device;
 struct transfer;
 void trace_hid_poll(const struct device *d, const u8 *report, int size);
-void trace_hid_down(u8 usage);
+void trace_hid_event(char kind, u8 usage);
+void trace_typematic(unsigned queued);
 void trace_key_queued(void);
 void trace_hid_result(bool completed_late, u32 error);
 void trace_keyboard_call(u16 key, unsigned queued);
@@ -23,7 +24,8 @@ void trace_ehci(const char *state, const struct transfer *t, u32 token, bool fai
                 u32 overlay_token);
 #else
 #define trace_hid_poll(...) ((void)0)
-#define trace_hid_down(...) ((void)0)
+#define trace_hid_event(...) ((void)0)
+#define trace_typematic(...) ((void)0)
 #define trace_key_queued() ((void)0)
 #define trace_hid_result(...) ((void)0)
 #define trace_keyboard_call(...) ((void)0)

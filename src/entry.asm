@@ -311,7 +311,7 @@ keyboard_return:
     mov ebp,[user_bp]
     call load_regs
     cmp ah,3
-    je keyboard_interrupt.chain   ; program any firmware keyboard as well
+    je .return                   ; native USB repeat is already programmed
     cmp ah,2
     je .flags
     cmp ah,0x12
@@ -332,6 +332,7 @@ keyboard_return:
     xor al,al
 .done:
     pop bp
+.return:
     iret
 .empty:
     test ah,1

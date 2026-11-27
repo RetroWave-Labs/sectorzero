@@ -452,14 +452,15 @@ int ohci_transfer(struct transfer *t)
                 debug_puts("OHCI frame counter stalled\n");
             return -1;
         }
+    if (failed && t->periodic) {
+        /* A keyboard may have sent its release in the last active frame.
+           Honor the final TD result before cancelling the transfer. */
+        head = q->ed.head;
+        unsigned cc = td->flags >> 28;
+        failed = (head & ~15u) != tail || (head & 1) || cc;
+        trace_hid_result(!failed && !td->start, cc < 14 ? cc : 0);
+    }
     if (failed) {
-#ifdef SECTORZERO_DEBUG
-        if (t->periodic) {
-            unsigned cc = td->flags >> 28;
-            bool delivered = !cc && !td->start && (q->ed.head & ~15u) == tail;
-            trace_hid_result(delivered, cc < 14 ? cc : 0);
-        }
-#endif
         if (!t->periodic) {
             if (h->pci_id == PCI_ID_ZFMICRO_USB)
                 delay(1);

@@ -46,14 +46,18 @@ Ship a PXELINUX-compatible `LINUX` image, a direct PXE network bootstrap program
 
 On 2026-11-27 the operator booted the emulated USB CD-ROM through Sector Zero on the ALIX 2D3 with Classic MacOS disabled. Optical boot and USB keyboard input also worked on the Advantech PCM-5825F, Linutop 2 and ECS K7S5A (Athlon XP). On the PCM-5825F, direct USB CD-ROM boot through the board's BIOS required Classic MacOS to be enabled.
 
-On the Linutop 2, the operator timed `geode.krn` (11,502,080 bytes) from Syslinux's loading message to the start of kernel decompression.
+On the Linutop 2, before the keyboard repeat fix, the operator timed `geode.krn` (11,502,080 bytes) from Syslinux's loading message to the start of kernel decompression.
 
 | Boot path | Kingston USB stick | USBODE Circle CD-ROM |
 | --- | ---: | ---: |
 | Sector Zero, normal build | 86 s | 85–86 s |
 | Board BIOS | 19 s | 23 s |
 
-With Sector Zero, Syslinux printed `ok` within about 1–2 seconds. The operator unplugged the Kingston immediately after `ok` and the kernel still started after the usual pause. All six Syslinux handoff messages showed BIOS tick 896962. The pause followed `starting final memory moves` and ended at the first Linux early-console message. With direct BIOS boot from the Kingston, the roughly 20-second wait preceded `ok`. The Linutop's CMOS reports zero floppy drives. Syslinux still issues an INT 13h reset of drive 00h during BIOS cleanup, before the final memory moves.
+With Sector Zero, Syslinux printed `ok` within about 1–2 seconds. The operator unplugged the Kingston immediately after `ok` and the kernel still started after the usual pause. With direct BIOS boot from the Kingston, the roughly 20-second wait preceded `ok`. Starting via PXE and selecting `LOCALBOOT` reproduced the direct BIOS behavior.
+
+On the Linutop, a separate Syslinux probe of the BIOS floppy reset (INT 13h, AH=00h, DL=00h) returned within about a second. Both timestamps showed BIOS tick 913686, and the result was AH=80h with CF clear. During a subsequent boot from the Kingston through Sector Zero, Syslinux reached all three VGA markers (`CLEANUP`, `MOVE`, `LINUX`). Linux printed `early console in setup code` almost immediately. On the instrumented Geode kernel, the VGA marker stayed at `keyboard repeat INT16/0305` during the pause. Linux subsequently reached `early console in extract_kernel` and started decompressing. The operator also saw two or three extra P characters while typing `setupprobe` at the Syslinux prompt and a brief delay when retyping. This occurred before Linux issued its typematic request. Once the kernel was running, Linux reported no PNP PS/2 controller and timed out reading the i8042 control register after roughly 0.9 seconds.
+
+After Sector Zero handled the USB repeat request locally, the operator booted `setupprobe` from the Kingston on EHCI port 1 with the USB keyboard on OHCI port 4. Linux reached `Decompressing Linux...` without the previous 85-second pause. No extra characters appeared while typing the label. At the photographed Syslinux prompt, the keyboard trace showed `RPT=0000`, `LATE=0000` and `ERR=0000`.
 
 Record emulator and physical results separately. The ECS board adds an Athlon XP to the three Geode platforms. Native UHCI boot has been verified in QEMU and on the ECS board.
 

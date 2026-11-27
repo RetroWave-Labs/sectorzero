@@ -754,7 +754,7 @@ def main():
                             time.sleep(0.4)
                         guest.wait(taps.encode(), 3)
                         screen = tmp / "keyboard.vga"
-                        guest.command("pmemsave", val=0xb8000, size=10 * 160, filename=str(screen))
+                        guest.command("pmemsave", val=0xb8000, size=12 * 160, filename=str(screen))
                         chars = screen.read_bytes()[::2]
                         controller = "UHCI" if uhci_keyboard else "OHCI"
                         down = "19" * 8 if uhci_keyboard else "0000040405050606"
@@ -765,6 +765,18 @@ def main():
                         expected = rf"SZ16 PUT={count:04x} PEEK=[0-9a-f]{{4}} GET={count:04x} Q=00"
                         assert re.search(expected.encode(), chars), chars
                         assert f"READ={read}".encode() in chars, chars
+                        events = " ".join(f"+{usage} -{usage}" for usage in
+                                          (["19"] * 6 if uhci_keyboard else ["04", "04", "05", "05", "06", "06"]))
+                        assert f"SZKEY RPT=0000 LAST=00 EVT={events}".encode() in chars, chars
+                        guest.key_event("p", True)
+                        guest.wait(b"ppp", 3)
+                        guest.key_event("p", False)
+                        guest.press("b")
+                        guest.wait(b"b")
+                        guest.command("pmemsave", val=0xb8000, size=12 * 160, filename=str(screen))
+                        chars = screen.read_bytes()[::2]
+                        assert re.search(rb"SZKEY RPT=(?!0000)[0-9a-f]{4} LAST=13 EVT=[^\r\n]*"
+                                         rb"\+13 (?:\*13 )+-13 \+05", chars), chars
                         guest.press("ctrl-u")
                     if name == "syslinux-usb-keyboard":
                         guest.key_event("v", True)

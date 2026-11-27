@@ -174,7 +174,13 @@ static struct {
     u32 poll_tick, gap, max_gap, draw_tick;
     u32 calls, puts, peeks, gets;
     u8 raw[8], down[8];
-    u16 read[6];
+    u16 read[6], typematic;
+    struct {
+        char kind;
+        u8 usage;
+    } events[12];
+    u32 repeats;
+    u8 last_repeat;
     bool changed;
 } keyboard;
 extern u8 resident_keyboard;
@@ -221,13 +227,23 @@ void trace_hid_result(bool completed_late, u32 error)
     }
 }
 
-void trace_hid_down(u8 usage)
+void trace_hid_event(char kind, u8 usage)
 {
     if (!resident_keyboard)
         return;
-    for (unsigned i = 1; i < COUNT(keyboard.down); i++)
-        keyboard.down[i - 1] = keyboard.down[i];
-    keyboard.down[COUNT(keyboard.down) - 1] = usage;
+    if (kind == '+') {
+        for (unsigned i = 1; i < COUNT(keyboard.down); i++)
+            keyboard.down[i - 1] = keyboard.down[i];
+        keyboard.down[COUNT(keyboard.down) - 1] = usage;
+    } else if (kind == '*') {
+        keyboard.repeats++;
+        keyboard.last_repeat = usage;
+    }
+    for (unsigned i = 1; i < COUNT(keyboard.events); i++)
+        keyboard.events[i - 1] = keyboard.events[i];
+    keyboard.events[COUNT(keyboard.events) - 1].kind = kind;
+    keyboard.events[COUNT(keyboard.events) - 1].usage = usage;
+    keyboard.changed = true;
 }
 
 void trace_key_queued(void)
@@ -244,11 +260,11 @@ static void field(const char *label, u32 value, unsigned digits)
 
 static void draw_keyboard(unsigned queued)
 {
-    if (!keyboard.source || !text_page(10))
+    if (!keyboard.source || !text_page(12))
         return;
     unsigned active = *(volatile u8 *)0x462 & 7;
     unsigned cursor = *(volatile u8 *)(0x451 + active * 2);
-    unsigned top = cursor >= 4 && cursor <= 6 ? 7 : 4;
+    unsigned top = cursor >= 4 && cursor <= 7 ? 8 : 4;
     const struct device *d = keyboard.source;
     row(top);
     text("SZKBD ");
@@ -281,6 +297,27 @@ static void draw_keyboard(unsigned queued)
     text(" READ=");
     for (unsigned i = 0; i < COUNT(keyboard.read); i++)
         field(i ? " " : "", keyboard.read[i], 4);
+    field(" TM=", keyboard.typematic, 4);
+
+    row(top + 3);
+    field("SZKEY RPT=", keyboard.repeats, 4);
+    field(" LAST=", keyboard.last_repeat, 2);
+    text(" EVT=");
+    for (unsigned i = 0; i < COUNT(keyboard.events); i++) {
+        char kind = keyboard.events[i].kind;
+        if (kind) {
+            *cell++ = 0x1f00 | kind;
+            number(keyboard.events[i].usage, 2);
+            text(" ");
+        } else
+            text("    ");
+    }
+}
+
+void trace_typematic(unsigned queued)
+{
+    keyboard.typematic = regs.a;
+    draw_keyboard(queued);
 }
 
 void trace_keyboard_call(u16 key, unsigned queued)

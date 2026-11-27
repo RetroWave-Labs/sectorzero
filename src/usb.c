@@ -654,6 +654,7 @@ void usb_set_typematic(void)
     }
     if (repeat.device && repeat.device->h->ready)
         time_repeat(keyboard_frame(repeat.device->h), repeat_delay);
+    trace_typematic(queued_count);
 }
 
 static void enqueue_key(u16 key)
@@ -683,8 +684,10 @@ static void repeat_key(void)
         return;
     }
     u16 key = hid_bios_key(repeat.usage, d->modifiers, locks);
-    if (key)
+    if (key) {
+        trace_hid_event('*', repeat.usage);
         enqueue_key(key);
+    }
     time_repeat(frame, repeat_period);
 }
 
@@ -697,6 +700,11 @@ static void accept_keyboard_report(struct device *d, const u8 report[8])
         repeat.device = NULL;
     if (rollover)
         return;
+#ifdef SECTORZERO_DEBUG
+    for (unsigned j = 0; j < COUNT(d->held); j++)
+        if (d->held[j] && !held(keys, d->held[j]))
+            trace_hid_event('-', d->held[j]);
+#endif
     if (held(keys, 0x39) && !held(d->held, 0x39))
         locks ^= 0x40; /* Caps Lock */
     if (held(keys, 0x53) && !held(d->held, 0x53))
@@ -708,7 +716,7 @@ static void accept_keyboard_report(struct device *d, const u8 report[8])
         if ((usage == 0x4c || usage == 0x63) && (report[0] & 0x11) && (report[0] & 0x44))
             reboot_to_firmware();
         u16 key = hid_bios_key(usage, report[0], locks);
-        trace_hid_down(usage);
+        trace_hid_event('+', usage);
         if (key) {
             enqueue_key(key);
             repeat.device = d;
