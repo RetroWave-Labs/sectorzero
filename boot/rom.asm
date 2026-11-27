@@ -22,7 +22,7 @@ pnp:
     dw 0,0,bev,0
     dd 0
 vendor: db "Sector Zero",0
-product: db "Sector Zero boot menu",0
+product: db "Sector Zero Boot Loader",0
 bev:
     mov ax,cs
     add ax,(core-$$)/16
