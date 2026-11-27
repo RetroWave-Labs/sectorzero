@@ -226,8 +226,8 @@ install:
 disk_interrupt:
     cmp dl,[cs:virtual_id]
     je .ours
-    cmp byte [cs:virtual_id],0x80
-    jne .chain
+    cmp byte [cs:shift_bios_disks],0
+    je .chain
     cmp dl,0x80
     jbe .chain
     cmp dl,0xe0
@@ -569,6 +569,8 @@ global local_cd
 local_cd: db 0
 global disk_count
 disk_count: db 0
+global shift_bios_disks
+shift_bios_disks: db 0
 bios_op: db 0
 mode: db 0
 global boot_cmdline

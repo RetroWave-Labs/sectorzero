@@ -48,6 +48,11 @@ and ROM entries use COM1 at 115200.
 
 BIOS disks show the model returned by INT 13h AH=25h and the hexadecimal drive number, for example `BIOS: SanDisk SDCFH-004G [0x80]`. If the firmware does not supply a model, the entry reads `BIOS: Disk [0x80]`. USB entries show the vendor and product name when available, followed by the controller and port in brackets.
 
+Some BIOSes list a USB stick as a hard disk and lose access when Sector Zero takes over its USB controller.
+If the BIOS can no longer read sector 0, Sector Zero can use native USB for that BIOS entry. It requires a unique
+match for the EDD disk capacity and the entire boot sector captured before USB initialization, including a valid
+MBR disk signature. The bootloader keeps the BIOS drive number and the other disks keep their original numbers.
+
 - **USB disk.** Directly attached USB Mass Storage Bulk-Only devices with 512-byte sectors. Sector Zero boots an MBR or a primary partition boot sector and serves the selected disk at BIOS drive `0x80`. Existing BIOS hard disks move up one drive number. Writes through the resident service return write-protect status.
 - **USB CD-ROM.** 2048-byte logical blocks and x86 El Torito no-emulation boot images. Sector Zero supplies the boot status and subsequent sector reads required by ISOLINUX.
 - **Local disk or CD.** Disks use BIOS EDD with a CHS fallback. A local CD needs firmware support for EDD optical reads.

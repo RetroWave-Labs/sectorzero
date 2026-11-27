@@ -59,6 +59,9 @@ CASES = [
     "local-int16",
     "uhci-buffered-int16",
     "resident",
+    "bios-usb",
+    "bios-usb-second",
+    "bios-usb-ambiguous",
     "disk-trace",
     "companion",
     "read-retry",
@@ -436,6 +439,30 @@ def main():
             if name == "local":
                 media = ["-drive", f"file={disk},format=raw,if=ide"]
                 target = b"BIOS: Disk"
+            if name in ("bios-usb", "bios-usb-second", "bios-usb-ambiguous"):
+                alias = tmp / "alias.img"
+                drive = 0x81 if name == "bios-usb-second" else 0x80
+                run("nasm", f"-DALIAS_DRIVE={drive}", "-f", "bin", ROOT / "tests/record.asm", "-o", alias)
+                with alias.open("r+b") as f:
+                    f.seek(440)
+                    f.write(struct.pack("<I", 0x57414C58))
+                    f.truncate(2 << 20)
+                media = usb_args("ehci", alias)
+                target = f"BIOS: Disk [0x{drive:02x}]".encode()
+                if name == "bios-usb-second":
+                    ide = tmp / "alias-ide.img"
+                    shutil.copyfile(disk, ide)
+                    with ide.open("r+b") as f:
+                        # Same capacity and disk ID, but a different boot sector.
+                        f.seek(440)
+                        f.write(struct.pack("<I", 0x57414C58))
+                        f.seek(512)
+                        f.write(b"BIOS")
+                    media += ["-drive", f"file={ide},format=raw,if=ide"]
+                if name == "bios-usb-ambiguous":
+                    media += ["-drive", f"file={alias},format=raw,if=none,id=clone,readonly=on",
+                              "-device", "usb-storage,drive=clone,bus=hc.0,port=2"]
+                    success = b"Boot failed: could not read disk sector 0."
             if name in ("serial-append", "serial-invalid"):
                 if name == "serial-append":
                     start = "pxelinux"
@@ -1003,6 +1030,8 @@ def main():
                     )
                     guest.wait(success)
                 if target:
+                    if name == "bios-usb-ambiguous":
+                        assert menu.count(b"USB : ") == 2
                     if name == "partition":
                         guest.send(b"2")
                         guest.wait(MENU)

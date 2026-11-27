@@ -12,6 +12,12 @@ org 0x7c00
 cd_success: db "ISOLINUX PAYLOAD OK",13,10,0
 %endif
     mov [drive],dl
+%ifdef ALIAS_DRIVE
+    cmp dl,ALIAS_DRIVE
+    jne fail
+    cmp byte [0x475],ALIAS_DRIVE-0x80+1
+    jne fail
+%endif
 %ifdef CHS_TEST
     mov ax,0x201
     mov cx,2
@@ -37,6 +43,17 @@ cd_success: db "ISOLINUX PAYLOAD OK",13,10,0
 %endif
     cmp dword [0x7000],"DATA"
     jne fail
+%ifdef ALIAS_DRIVE
+%if ALIAS_DRIVE == 0x81
+    mov dl,0x80                 ; the firmware still serves the original IDE disk
+    mov ah,0x42
+    mov si,packet
+    int 0x13
+    jc fail
+    cmp dword [0x7000],"BIOS"
+    jne fail
+%endif
+%endif
 %ifdef RESIDENT_TEST
     mov dl,[drive]
     mov ax,0x4300                ; extended write must report write protection

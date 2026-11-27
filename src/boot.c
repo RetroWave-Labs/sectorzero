@@ -5,7 +5,7 @@
 
 struct drive drives[32];
 unsigned drive_count;
-extern u8 virtual_id, local_cd, disk_count, resident_keyboard, resident_end[];
+extern u8 virtual_id, local_cd, disk_count, shift_bios_disks, resident_keyboard, resident_end[];
 static struct drive selected;
 static u8 last_status;
 struct dap {
@@ -120,20 +120,23 @@ static bool read_chs_sector(u8 id, u16 cx, u8 head)
     bios(0x13);
     return !(regs.flags & 1);
 }
-#ifdef SECTORZERO_DEBUG
 static struct {
     bool ok;
     u8 status;
     u32 signature;
+    u8 data[512];
 } bios_mbr[COUNT(bios_models)];
 static void probe_bios_mbr(const struct drive *d)
 {
     unsigned slot = d->id - 0x80;
     bios_mbr[slot].ok = d->edd ? read_edd_sector(d->id, 0) : read_chs_sector(d->id, 1, 0);
     bios_mbr[slot].status = regs.a >> 8;
-    if (bios_mbr[slot].ok)
+    if (bios_mbr[slot].ok) {
         memcpy(&bios_mbr[slot].signature, local_buffer + 440, sizeof(u32));
+        memcpy(bios_mbr[slot].data, local_buffer, 512);
+    }
 }
+#ifdef SECTORZERO_DEBUG
 static void show_bios_mbr(const struct drive *d)
 {
     unsigned slot = d->id - 0x80;
@@ -201,6 +204,66 @@ bool read_blocks(const struct drive *d, u32 lba, unsigned n, void *out)
             return false;
     return true;
 }
+
+static bool same_mbr(const u8 *a, const u8 *b)
+{
+    for (unsigned i = 0; i < 512; i++)
+        if (a[i] != b[i])
+            return false;
+    return true;
+}
+
+/* USB takeover can invalidate the firmware's INT 13h mapping. Use the
+   pre-takeover sector only to identify a unique, currently readable disk. */
+static const struct drive *find_usb_alias(const struct drive *bios_disk)
+{
+    unsigned slot = bios_disk->id - 0x80;
+    const u8 *mbr = bios_mbr[slot].data;
+    if (!bios_mbr[slot].signature || bios_mbr[slot].signature == ~0u || mbr[510] != 0x55 || mbr[511] != 0xaa)
+        return NULL;
+
+    const struct drive *match = NULL;
+    for (unsigned i = 0; i < drive_count; i++) {
+        const struct drive *d = &drives[i];
+        if (d->blocks != bios_disk->blocks || d->block != bios_disk->block)
+            continue;
+        if (d->kind == BIOS_DISK && d->id != bios_disk->id) {
+            unsigned other = d->id - 0x80;
+            if (bios_mbr[other].ok && same_mbr(mbr, bios_mbr[other].data))
+                return NULL;
+        }
+        if (d->kind != USB_DISK)
+            continue;
+        if (!read_blocks(d, 0, 1, local_buffer))
+            return NULL;
+        if (same_mbr(mbr, local_buffer)) {
+            if (match)
+                return NULL;
+            match = d;
+            memcpy(sector, local_buffer, 512);
+        }
+    }
+    return match;
+}
+
+static bool read_boot_mbr(const struct drive *d)
+{
+    if (d->kind == BIOS_DISK && d->edd && bios_mbr[d->id - 0x80].ok) {
+        if (read_edd_sector(d->id, 0)) {
+            memcpy(sector, local_buffer, 512);
+            return true;
+        }
+        /* Try the USB disk before a BIOS retry or reset touches the controller. */
+        const struct drive *usb = find_usb_alias(d);
+        if (usb) {
+            selected = *usb;
+            debug_puts("BIOS disk recovered through native USB\n");
+            return true;
+        }
+    }
+    return read_blocks(d, 0, 1, sector);
+}
+
 static u32 cylinders(void)
 {
     u64 n = selected.blocks;
@@ -402,7 +465,7 @@ static const char *boot(unsigned index, int part)
         if (!optical_boot(&selected))
             return "could not load an x86 El Torito boot image.";
     } else {
-        if (!read_blocks(&selected, 0, 1, sector)) {
+        if (!read_boot_mbr(&drives[index])) {
             if (selected.kind == USB_DISK)
                 usb_report_read_error();
             return "could not read disk sector 0.";
@@ -432,8 +495,10 @@ static const char *boot(unsigned index, int part)
     say("Boot image read. Starting bootloader.\n");
     resident_keyboard = usb_finish(selected.kind == USB_DISK || selected.kind == USB_CD ? selected.id : -1);
     if (selected.kind == USB_DISK || selected.kind == USB_CD || selected.kind == RAM_DISK) {
-        virtual_id = boot_drive = optical ? 0xe0 : 0x80;
-        if (!optical && *(volatile u8 *)0x475 < 127)
+        bool replace = drives[index].kind == BIOS_DISK;
+        virtual_id = boot_drive = replace ? drives[index].id : (optical ? 0xe0 : 0x80);
+        shift_bios_disks = !optical && !replace;
+        if (shift_bios_disks && *(volatile u8 *)0x475 < 127)
             ++*(volatile u8 *)0x475;
         disk_count = *(volatile u8 *)0x475;
     } else {
@@ -539,9 +604,7 @@ void menu(void)
     for (unsigned i = 0; i < drive_count; i++)
         if (drives[i].kind == BIOS_DISK) {
             read_bios_model(drives[i].id);
-#ifdef SECTORZERO_DEBUG
             probe_bios_mbr(&drives[i]);
-#endif
         }
     for (unsigned i = 0; i < COUNT(bios_cd_labels); i++)
         find_bios(0xe0 + i, true);
