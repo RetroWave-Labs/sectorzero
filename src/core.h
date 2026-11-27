@@ -88,6 +88,7 @@ u32 deadline(unsigned ms);
 void delay(unsigned ms);
 _Noreturn void reboot_to_firmware(void);
 u32 pci_read(u16 id, u8 off);
+void pci_write8(u16 id, u8 off, u8);
 void pci_write(u16 id, u8 off, u32);
 void pci_write16(u16 id, u8 off, u16);
 void usb_scan(bool watch_late);

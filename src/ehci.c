@@ -15,6 +15,7 @@ enum {
     ASYNC_ENABLE = 0x20,
     HALTED = 1 << 12,
     HOST_ERROR = 1 << 4,
+    BIOS_OWNED = 1 << 16,
     ITC_1MS = 8 << 16,
     END = 1,
     QH_LINK = 2,
@@ -100,6 +101,62 @@ static bool init_schedule(struct host *h)
     return true;
 }
 
+static bool claim_legacy(struct host *h, unsigned legacy)
+{
+    for (unsigned i = 0; legacy && i < 48; i++) {
+        if (legacy < 0x40 || legacy > 0xfc || (legacy & 3))
+            break;
+        u32 hdr = pci_read(h->pci, legacy);
+        if ((hdr & 255) != 1) {
+            legacy = (hdr >> 8) & 255;
+            continue;
+        }
+        if (legacy == 0xfc)
+            break; /* USBLEGCTLSTS would lie outside PCI configuration space. */
+        debug_field("EHCI USBLEGSUP ", hdr);
+        debug_puts("\n");
+        if (hdr & BIOS_OWNED) {
+            /* The OS and BIOS semaphores are separate bytes. */
+            pci_write8(h->pci, legacy + 3, 1);
+            u32 end = deadline(1000);
+            while (pci_read(h->pci, legacy) & BIOS_OWNED) {
+                if (expired(end)) {
+                    debug_puts("EHCI BIOS handoff timed out\n");
+                    pci_write(h->pci, legacy + 4, 0);
+                    pci_write8(h->pci, legacy + 2, 0);
+                    if (pci_read(h->pci, legacy) & BIOS_OWNED) {
+                        debug_puts("EHCI BIOS retained ownership\n");
+                        return false;
+                    }
+                    break;
+                }
+            }
+        }
+        pci_write(h->pci, legacy + 4, 0);
+        return true;
+    }
+    if (legacy) {
+        debug_field("EHCI invalid legacy pointer ", legacy);
+        debug_puts("\n");
+    }
+    return !legacy;
+}
+
+static bool init_failed(struct host *h, const char *stage)
+{
+    (void)stage;
+    debug_puts("EHCI init failed: ");
+    debug_puts(stage);
+    debug_field(" CMD ", reg(h, CMD));
+    debug_field(" STS ", reg(h, STATUS));
+    debug_field(" CF ", reg(h, CONFIGFLAG));
+    debug_puts("\n");
+    ehci_stop(h);
+    wr(h, CONFIGFLAG, 0);
+    (void)reg(h, CONFIGFLAG);
+    return false;
+}
+
 bool ehci_init(struct host *h)
 {
     /* h->base holds the operational registers after the first initialization. */
@@ -108,27 +165,17 @@ bool ehci_init(struct host *h)
     h->base = cap;
     h->ports = reg(h, 4) & 15;
     unsigned legacy = (reg(h, 8) >> 8) & 255;
-    for (unsigned i = 0; legacy >= 0x40 && i < 32; i++) {
-        u32 hdr = pci_read(h->pci, legacy);
-        if ((hdr & 255) == 1) {
-            pci_write(h->pci, legacy, hdr | (1u << 24));
-            u32 end = deadline(1000);
-            while (pci_read(h->pci, legacy) & (1u << 16))
-                if (expired(end))
-                    return false;
-            pci_write(h->pci, legacy + 4, 0);
-            break;
-        }
-        legacy = (hdr >> 8) & 255;
-    }
+    if (!claim_legacy(h, legacy))
+        return false;
     h->base = cap + (reg(h, 0) & 255);
     h->reset_on_reboot = true;
+    wr(h, INTR, 0);
     wr(h, CMD, reg(h, CMD) & ~RUN);
     if (!reg_wait(h, STATUS, HALTED, HALTED, 100))
-        return false;
+        return init_failed(h, "halt");
     wr(h, CMD, ITC_1MS | HC_RESET);
-    if (!reg_wait(h, CMD, HC_RESET, 0, 100))
-        return false;
+    if (!reg_wait(h, CMD, HC_RESET, 0, 250))
+        return init_failed(h, "reset");
     wr(h, INTR, 0);
     if (usb11_only) {
         wr(h, CONFIGFLAG, 0); /* CONFIGFLAG routes all switchable ports to the companions. */
@@ -139,18 +186,19 @@ bool ehci_init(struct host *h)
     pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffffu) | 6);
     if (*(volatile u32 *)(cap + 8) & 1)
         wr(h, 0x10, 0);
-    if (!init_schedule(h)) {
-        ehci_stop(h);
-        return false;
-    }
+    if (!init_schedule(h))
+        return init_failed(h, "allocate schedule");
     wr(h, STATUS, 0x3f); /* clear inherited write-one-to-clear events */
     /* An interrupt threshold of zero is reserved, even with USBINTR masked. */
-    wr(h, CMD, ITC_1MS | RUN | ASYNC_ENABLE);
-    if (!reg_wait(h, STATUS, ASYNC_ENABLE << 10, ASYNC_ENABLE << 10, 100)) {
-        ehci_stop(h);
-        return false;
-    }
+    wr(h, CMD, ITC_1MS | RUN);
     wr(h, CONFIGFLAG, 1);
+    if (!(reg(h, CONFIGFLAG) & 1))
+        return init_failed(h, "port routing");
+    if (!reg_wait(h, STATUS, HALTED, 0, 100))
+        return init_failed(h, "run");
+    wr(h, CMD, ITC_1MS | RUN | ASYNC_ENABLE);
+    if (!reg_wait(h, STATUS, ASYNC_ENABLE << 10, ASYNC_ENABLE << 10, 100))
+        return init_failed(h, "async schedule");
     for (unsigned p = 0; p < h->ports; p++)
         wr(h, PORTSC + 4 * p, reg(h, PORTSC + 4 * p) | 0x1000);
     delay(25);

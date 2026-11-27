@@ -311,6 +311,11 @@ u32 pci_read(u16 id, u8 off)
     pci_select(id, off);
     return inl(0xcfc);
 }
+void pci_write8(u16 id, u8 off, u8 v)
+{
+    pci_select(id, off);
+    outb(0xcfc + (off & 3), v);
+}
 void pci_write(u16 id, u8 off, u32 v)
 {
     pci_select(id, off);
