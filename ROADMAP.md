@@ -46,7 +46,14 @@ Ship a PXELINUX-compatible `LINUX` image, a direct PXE network bootstrap program
 
 On 2026-11-27 the operator booted the emulated USB CD-ROM through Sector Zero on the ALIX 2D3 with Classic MacOS disabled. Optical boot and USB keyboard input also worked on the Advantech PCM-5825F, Linutop 2 and ECS K7S5A (Athlon XP). On the PCM-5825F, direct USB CD-ROM boot through the board's BIOS required Classic MacOS to be enabled.
 
-On the Linutop 2, loading `geode.krn` (11,502,080 bytes) from the Kingston took about 86 seconds from Syslinux's loading message to the start of kernel decompression, or roughly 131 KiB/s over that interval. The USB CD-ROM has no separate timing measurement yet.
+On the Linutop 2, the operator timed `geode.krn` (11,502,080 bytes) from Syslinux's loading message to the start of kernel decompression.
+
+| Boot path | Kingston USB stick | USBODE Circle CD-ROM |
+| --- | ---: | ---: |
+| Sector Zero, normal build | 86 s | 85–86 s |
+| Board BIOS | 19 s | 23 s |
+
+Syslinux printed `ok` within about 1–2 seconds. The operator unplugged the Kingston immediately after `ok` and the kernel still started after the usual pause.
 
 Record emulator and physical results separately. The ECS board adds an Athlon XP to the three Geode platforms. Native UHCI boot has been verified in QEMU and on the ECS board.
 
