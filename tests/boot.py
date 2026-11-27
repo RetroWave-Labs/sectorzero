@@ -32,6 +32,8 @@ CASES = [
     "lpxelinux-reboot",
     "serial-reboot",
     "serial-menu",
+    "serial-append",
+    "serial-invalid",
     *CONTROLLERS,
     "usb-names",
     "usb-cd",
@@ -67,7 +69,7 @@ CASES = [
 
 
 class Guest:
-    def __init__(self, args, tmp, vga=False, ps2=False, reboot=False):
+    def __init__(self, args, tmp, vga=False, ps2=False, reboot=False, serial_index=0):
         self.log = b""
         self.pending = b""
         self.qmp = str(tmp / "qmp")
@@ -84,6 +86,7 @@ class Guest:
                 "std" if vga else "none",
                 "-display",
                 "none",
+                *(["-serial", "null"] * serial_index),
                 "-serial",
                 "stdio",
                 "-monitor",
@@ -159,7 +162,7 @@ def run(*args):
     )
 
 
-def entry(kind, tmp):
+def entry(kind, tmp, cmdline=""):
     if kind == "usb11-companion":
         run("make", "-s", "build/sectorzero-usb11.lkrn")
         return ["-kernel", str(BUILD / "sectorzero-usb11.lkrn")]
@@ -181,7 +184,7 @@ def entry(kind, tmp):
         )
         return ["-drive", f"file={floppy},format=raw,if=floppy", "-boot", "a"]
     if kind == "linux":
-        return ["-kernel", str(BUILD / "sectorzero.lkrn")]
+        return ["-kernel", str(BUILD / "sectorzero.lkrn")] + (["-append", cmdline] if cmdline else [])
     if kind == "floppy":
         return [
             "-drive",
@@ -206,6 +209,8 @@ def entry(kind, tmp):
             cfg = ("SERIAL 0 115200\nUI menu.c32\nTIMEOUT 0\nMENU TITLE Network boot\n"
                    "LABEL stay\n MENU DEFAULT\n MENU LABEL Stay in menu\n COM32 menu.c32\n"
                    "LABEL sz\n MENU LABEL Launch Sector Zero\n LINUX sectorzero.lkrn\n")
+        if cmdline:
+            cfg += f" APPEND {cmdline}\n"
         for path in (Path("/usr/lib/PXELINUX") / name, BUILD / "sectorzero.lkrn",
                      *(SYSMODS / module for module in modules)):
             shutil.copy(path, tftp)
@@ -420,6 +425,7 @@ def main():
             f.truncate(2 << 20)
         for name in cases:
             media, target, success = [], None, b"PAYLOAD READ OK"
+            cmdline = ""
             hid_actions = name in ("hid-actions", "hid-actions-i8042")
             network_reboot = name == "lpxelinux-reboot"
             uhci_keyboard = name == "syslinux-uhci-keyboard" or hid_actions or network_reboot
@@ -430,6 +436,13 @@ def main():
             if name == "local":
                 media = ["-drive", f"file={disk},format=raw,if=ide"]
                 target = b"BIOS: Disk"
+            if name in ("serial-append", "serial-invalid"):
+                if name == "serial-append":
+                    start = "pxelinux"
+                    cmdline = "console=tty0 console=ttyS0,38400 console=ttyS1,57600n8 quiet"
+                else:
+                    cmdline = "xconsole=ttyS1 console=ttyS4,9600 console=ttyS1,0 console=ttyS1,9600e7"
+                media = ["-trace", f"enable=serial_update_parameters,file={tmp}/uart.trace"]
             if name == "serial-menu":
                 second = tmp / "second.img"
                 shutil.copyfile(disk, second)
@@ -630,12 +643,13 @@ def main():
                         "keyboard-ehci", "keyboard-bios", "syslinux-keyboard-trace", "syslinux-uhci-keyboard"):
                 start = "debug"
             guest = Guest(
-                entry(start, tmp) + media,
+                entry(start, tmp, cmdline) + media,
                 tmp,
                 vga=(name.startswith("keyboard-") or syslinux_keyboard
                      or name in ("disk-trace", "scan-progress", "usb-names", "serial-menu")),
                 ps2=name in ("keyboard-bios", "hid-actions-i8042"),
                 reboot=hid_actions or network_reboot or name == "serial-reboot",
+                serial_index=1 if name == "serial-append" else 0,
             )
             try:
                 if network_reboot:
@@ -697,6 +711,13 @@ def main():
                         assert sum(b"  partition" in line for line in lines) == int(partition)
                     guest.send(b"\r")
                     guest.wait(success)
+                if name in ("serial-append", "serial-invalid"):
+                    assert STARTUP in menu, menu
+                    guest.send(b"r")
+                    assert b"Rescanning USB" in guest.wait(MENU)
+                    speed = 57600 if name == "serial-append" else 115200
+                    settings = (tmp / "uart.trace").read_text().splitlines()[-1]
+                    assert f"baudrate={speed} parity='N' data=8 stop=1" in settings, settings
                 if name == "usb-names":
                     named = b"USB : Kingston DataTraveler 3.0 [EHCI port 1]"
                     unnamed = b"USB : Disk [EHCI port 2]"

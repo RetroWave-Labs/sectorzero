@@ -22,6 +22,9 @@ void bios(u8 op)
 }
 
 static bool uart, vga;
+enum { UART_BASE_BAUD = 115200 };
+static u16 uart_base = 0x3f8;
+static unsigned uart_timeout_ms;
 static bool menu_visible, drawing_menu;
 static u8 menu_page;
 static u16 menu_cursor, menu_columns, menu_left;
@@ -144,11 +147,11 @@ static void put_serial(char c)
 {
     if (!uart)
         return;
-    u32 end = deadline(20);
-    while (!(inb(0x3fd) & 0x20))
+    u32 end = deadline(uart_timeout_ms);
+    while (!(inb(uart_base + 5) & 0x20))
         if ((int32_t)(ticks() - end) >= 0)
             return;
-    outb(0x3f8, c);
+    outb(uart_base, c);
 }
 void serial(const char *s)
 {
@@ -347,16 +350,70 @@ static void display(u16 id, u32 cls)
     if ((cls >> 8) == 0x0300 || (cls >> 8) == 0x0001)
         vga = true;
 }
+/* A ttyS port alone uses the default baud. A zero divisor rejects the option. */
+static u16 serial_divisor(const char *arg, const char *end)
+{
+    if (arg == end)
+        return 1;
+    if (*arg++ != ',')
+        return 0;
+    if (end - arg >= 2 && end[-2] == 'n' && end[-1] == '8')
+        end -= 2;
+    unsigned baud = 0;
+    while (arg < end) {
+        unsigned digit = *arg++ - '0';
+        if (digit > 9)
+            return 0;
+        baud = baud * 10 + digit;
+        if (baud > UART_BASE_BAUD)
+            return 0;
+    }
+    if (!baud || UART_BASE_BAUD % baud || UART_BASE_BAUD / baud > 0xffff)
+        return 0;
+    return UART_BASE_BAUD / baud;
+}
+
+static void uart_init(void)
+{
+    extern const char boot_cmdline[];
+    static const u16 ports[] = {0x3f8, 0x2f8, 0x3e8, 0x2e8};
+    u16 divisor = 1;
+    const char *arg = boot_cmdline;
+    while (*arg) {
+        while (*arg && (u8)*arg <= ' ')
+            arg++;
+        const char *end = arg;
+        while ((u8)*end > ' ')
+            end++;
+        const char *prefix = "console=ttyS";
+        while (*prefix && *arg == *prefix) {
+            arg++;
+            prefix++;
+        }
+        if (!*prefix && *arg >= '0' && *arg <= '3') {
+            u16 value = serial_divisor(arg + 1, end);
+            if (value) {
+                uart_base = ports[*arg - '0'];
+                divisor = value;
+            }
+        }
+        arg = end;
+    }
+    /* Allow a full 8N1 character time even at a low baud rate. */
+    uart_timeout_ms = 20 + 10000u * divisor / UART_BASE_BAUD;
+    outb(uart_base + 3, 0x80);
+    outb(uart_base, divisor & 0xff);
+    outb(uart_base + 1, divisor >> 8);
+    outb(uart_base + 3, 3);
+    outb(uart_base + 1, 0);
+    outb(uart_base + 2, 7);
+    outb(uart_base + 4, 3);
+    uart = inb(uart_base + 5) != 0xff;
+}
+
 void console_init(void)
 {
-    outb(0x3fb, 0x80);
-    outb(0x3f8, 1);
-    outb(0x3f9, 0);
-    outb(0x3fb, 3);
-    outb(0x3f9, 0);
-    outb(0x3fa, 7);
-    outb(0x3fc, 3);
-    uart = inb(0x3fd) != 0xff;
+    uart_init();
     /* ISA VGA adapters can provide a video option ROM without any PCI function. */
     const volatile u16 *vector = (volatile u16 *)(0x10 * 4);
     u32 video_entry = ((u32)vector[1] << 4) + vector[0];
@@ -390,8 +447,8 @@ int get_key(void)
 {
     static unsigned state;
     static u32 end;
-    if (uart && (inb(0x3fd) & 1)) {
-        int c = inb(0x3f8);
+    if (uart && (inb(uart_base + 5) & 1)) {
+        int c = inb(uart_base);
         if (state == 1 && (c == '[' || c == 'O')) {
             state = 2;
             end = deadline(80);

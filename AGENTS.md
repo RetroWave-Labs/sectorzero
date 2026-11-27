@@ -1,7 +1,8 @@
 # Working on Sector Zero
 
-Sector Zero boots older x86 PCs with a legacy BIOS. Keep the freestanding core compatible with i486 and the COM1
-console usable at 115200 8N1 on machines without VGA or an i8042. Use English for code, messages and documentation.
+Sector Zero boots older x86 PCs with a legacy BIOS. Keep the freestanding core compatible with i486 and the
+default COM1 console usable at 115200 8N1 on machines without VGA or an i8042. Use English for code, messages
+and documentation.
 
 ## Source map
 

@@ -12,6 +12,7 @@ ram_start: dd 0
 ram_bytes: dd 0
 db "SZ86"
 dd image_end
+dw boot_cmdline                  ; core header offset 20, used by the Linux wrapper
 bootstrap:
     cli
     cld
@@ -569,6 +570,8 @@ global disk_count
 disk_count: db 0
 bios_op: db 0
 mode: db 0
+global boot_cmdline
+boot_cmdline: times 256 db 0     ; Linux boot protocol 2.03, including the NUL
 align 16
 times 2048 db 0
 rm_stack_top:

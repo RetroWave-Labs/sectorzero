@@ -2,7 +2,7 @@
 
 Sector Zero is a text-mode boot manager for older x86 PCs with a legacy BIOS. Start it from PXE, floppy, CD, or a PCI option ROM. Its native USB drivers can then boot a stick, hard disk, or CD-ROM even when the firmware cannot boot that device itself.
 
-The same image supports VGA and a two-way serial console on COM1 (115200 8N1). VGA is optional. The serial path works without an i8042. After handoff, configure the next loader and OS for serial output too.
+The same image supports VGA and a two-way serial console. The default is COM1 at 115200 8N1. VGA is optional. The serial path works without an i8042. After handoff, configure the next loader and OS for serial output too.
 
 A directly attached USB boot keyboard remains available to BIOS programs through INT 16h after selecting a drive. This lets you type a label or edit kernel arguments at the Syslinux `boot:` prompt, including when the keyboard and disk use different USB controllers. Sector Zero translates USB keys using the US layout. Hold a key to repeat it after a 500 ms delay, at about 11 characters per second. A BIOS client can change the delay and rate with INT 16h AX=0305h or restore the defaults with AX=0300h. In the menu and while a BIOS client reads the keyboard, Ctrl+Alt+Delete reboots the PC and requests a full BIOS POST so the firmware can initialize its USB keyboard support again. Either Ctrl and Alt key works, with Delete or keypad Delete.
 
@@ -29,13 +29,20 @@ Use a bootable disk image for `stick.img`. Arrow keys move the selection in plac
 | `sectorzero.iso` | A bootable El Torito CD image. |
 | `sectorzero.rom` | A self-contained PCI option ROM with a PnP boot entry. The default PCI IDs are for development. Build for a particular card with `make PCI_VENDOR=0xNNNN PCI_DEVICE=0xNNNN` using its actual IDs. Check its ROM capacity and firmware support. |
 
-Example for an existing PXELINUX configuration with the image in the TFTP root:
+Example PXELINUX entry with both loaders using COM2 at 57600 baud:
 
 ```text
-SERIAL 0 115200
+SERIAL 1 57600
 LABEL sectorzero
     LINUX ::sectorzero.lkrn
+    APPEND console=ttyS1,57600n8
 ```
+
+`SERIAL` configures PXELINUX. The `.lkrn` image reads `console=` from `APPEND`, or from `-append` with QEMU.
+`ttyS0` through `ttyS3` select COM1 through COM4 at their standard PC I/O addresses. A port alone uses 115200.
+With a baud rate, the `n8` suffix is optional. Use a rate that the UART can generate with an exact 16-bit divisor
+of 115200, such as 9600, 19200, 38400 or 57600. The last valid serial option wins. Standalone PXE, floppy, CD
+and ROM entries use COM1 at 115200.
 
 ## Boot targets
 
