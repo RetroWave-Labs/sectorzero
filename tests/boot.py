@@ -693,21 +693,26 @@ def main():
             )
             try:
                 if start == "rom-hotkey":
-                    guest.wait(b"Press 0 for boot menu (2s)")
+                    prompt = b"Press 0 for boot menu: 3"
+                    selected = b"Sector Zero selected. Boot menu opens after POST."
+                    guest.wait(prompt)
                     if name == "rom-hotkey-timeout":
                         began = time.monotonic()
+                        guest.wait(b" 2 1\r\n", 6)
                         guest.wait(success, 8)
-                        assert time.monotonic() - began >= 1.5
-                        assert STARTUP not in guest.log
+                        assert time.monotonic() - began >= 2.5
+                        assert selected not in guest.log and STARTUP not in guest.log
                         print("PASS", name, flush=True)
                         continue
                     if name == "rom-hotkey-keyboard":
                         screen = tmp / "prompt.vga"
                         guest.command("pmemsave", val=0xb8000, size=80 * 25 * 2, filename=str(screen))
-                        assert b"Press 0 for boot menu" in screen.read_bytes()[::2]
+                        assert prompt in screen.read_bytes()[::2]
                         guest.press("0")
                     else:
+                        guest.wait(b" 2 1")
                         guest.send(b"0")
+                    assert guest.wait(selected + b"\r\n") == b"\r\n"
                 if network_reboot:
                     launch_from_network_menu(guest)
                     boot_usb_prompt(guest, guest.wait(MENU, 35))

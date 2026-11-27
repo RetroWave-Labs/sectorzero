@@ -14,16 +14,16 @@ hotkey_init:
     push bx
     push cx
     mov si,prompt
-.print:
-    cs lodsb
-    test al,al
-    jz .wait
-    call put_char
-    jmp .print
-.wait:
+    call put_string
+    mov bl,'3'
     mov si,[0x46c]
-    mov di,36                   ; BIOS ticks at about 18.2 Hz
-    mov ecx,0x200000            ; bounded even if POST has masked IRQ0
+.second:
+    mov al,' '
+    call put_char
+    mov al,bl
+    call put_char
+    mov di,18                   ; BIOS ticks per second, approximately
+    mov ecx,0x100000            ; bounded even if POST has masked IRQ0
 .poll:
     cmp word [0x16*4+2],0
     je .serial
@@ -40,7 +40,7 @@ hotkey_init:
     jmp .arm
 .other_key:
     popad
-    jmp .done
+    jmp .newline
 .empty:
     popad
 .serial:
@@ -54,25 +54,29 @@ hotkey_init:
     in al,dx
     cmp al,'0'
     je .arm
-    jmp .done
+    jmp .newline
 .tick:
     mov ax,[0x46c]
     cmp ax,si
     je .spin
     mov si,ax
     dec di
-    jz .done
+    jz .next_second
 .spin:
     dec ecx
     jnz .poll
-    jmp .done
+.next_second:
+    dec bl
+    cmp bl,'0'
+    jne .second
+    jmp .newline
 .arm:
     cli
     mov ax,[0x413]              ; POST can reuse the option ROM shadow after INIT
     cmp ax,128+hook_kib
-    jb .done
+    jb .unavailable
     cmp ax,640
-    ja .done
+    ja .unavailable
     sub ax,hook_kib
     mov [0x413],ax
     shl ax,6
@@ -95,7 +99,18 @@ hotkey_init:
     pop es
     mov word [0x19*4],0
     mov [0x19*4+2],es
-.done:
+    mov si,selected
+    jmp .report
+.unavailable:
+    mov si,unavailable
+.report:
+    sti
+    call put_string
+.newline:
+    mov al,13
+    call put_char
+    mov al,10
+    call put_char
     cli
     pop cx
     pop bx
@@ -147,6 +162,14 @@ open_com1:
 close_com1:
     test bp,bp
     jz .done
+    push cx
+    mov dx,0x3fd
+    mov cx,0x1000               ; finish sending before restoring the divisor
+.drain:
+    in al,dx
+    test al,0x40
+    loopz .drain
+    pop cx
     mov dx,0x3fb
     mov al,0x83
     out dx,al
@@ -165,6 +188,15 @@ close_com1:
     mov dl,0xfb
     mov al,bh
     out dx,al
+.done:
+    ret
+
+put_string:
+    cs lodsb
+    test al,al
+    jz .done
+    call put_char
+    jmp put_string
 .done:
     ret
 
@@ -197,7 +229,9 @@ put_char:
     popa
     ret
 
-prompt: db 13,10,"Sector Zero Boot Loader - Press 0 for boot menu (2s)",13,10,0
+prompt:      db 13,10,"Sector Zero Boot Loader - Press 0 for boot menu:",0
+selected:    db 13,10,"Sector Zero selected. Boot menu opens after POST.",0
+unavailable: db 13,10,"Sector Zero unavailable.",0
 
 ; This stub executes from offset zero in conventional RAM. The ROM may be
 ; read-only. On first use leave a far jump to the previous hook in case a
