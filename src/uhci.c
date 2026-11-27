@@ -1,11 +1,19 @@
 #include "usb.h"
 #include "debug.h"
 enum {
-    TERMINATE = 1, QUEUE_HEAD = 2, DEPTH_FIRST = 4,
-    RUN = 1, HC_RESET = 2, LEGACY_SUPPORT = 0xc0, LEGACY_CHANGE_BITS = 0x8f00,
-    CONFIGURED = 0xc0, HALTED = 0x20,
+    TERMINATE = 1,
+    QUEUE_HEAD = 2,
+    DEPTH_FIRST = 4,
+    RUN = 1,
+    HC_RESET = 2,
+    LEGACY_SUPPORT = 0xc0,
+    LEGACY_CHANGE_BITS = 0x8f00,
+    CONFIGURED = 0xc0,
+    HALTED = 0x20,
     TD_ERRORS = 0x00760000, /* NAK is a retry, not a transfer error. */
-    ACTIVE = 1 << 23, SHORT_PACKET = 1 << 29, LENGTH_MASK = 0x7ff,
+    ACTIVE = 1 << 23,
+    SHORT_PACKET = 1 << 29,
+    LENGTH_MASK = 0x7ff,
 };
 struct utd {
     volatile u32 link, status, token, buf;
@@ -207,10 +215,10 @@ int uhci_transfer(struct transfer *t)
         if (len > t->p->packet)
             len = t->p->packet;
         desc[i].link = i + 1 < packets ? phys(&desc[i + 1]) | DEPTH_FIRST : TERMINATE;
-        desc[i].status = (3u << 27) | ACTIVE | LENGTH_MASK |
-                         (t->d->speed == LOW ? 1 << 26 : 0) | (t->token == IN ? SHORT_PACKET : 0);
-        desc[i].token = pid | (t->d->addr << 8) | (t->p->ep << 15) |
-                        (((t->p->toggle + i) & 1) << 19) | (((len - 1) & 0x7ff) << 21);
+        desc[i].status = (3u << 27) | ACTIVE | LENGTH_MASK | (t->d->speed == LOW ? 1 << 26 : 0) |
+                         (t->token == IN ? SHORT_PACKET : 0);
+        desc[i].token =
+            pid | (t->d->addr << 8) | (t->p->ep << 15) | (((t->p->toggle + i) & 1) << 19) | (((len - 1) & 0x7ff) << 21);
         desc[i].buf = phys(t->buf) + bytes;
         bytes += len;
     }

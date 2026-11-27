@@ -33,7 +33,7 @@ static struct cdstatus cd;
 static u8 sector[2048] ALIGN(16);
 static u8 local_buffer[2048] ALIGN(16);
 enum { ATA_MODEL_BYTES = 40 };
-static char bios_models[8][ATA_MODEL_BYTES + 1]; /* indexed by DL - 80h */
+static char bios_models[8][ATA_MODEL_BYTES + 1];        /* indexed by DL - 80h */
 static char bios_cd_labels[4][ISO_VOLUME_ID_BYTES + 1]; /* indexed by DL - E0h */
 enum { ISO_FIRST_DESCRIPTOR = 16, ISO_DESCRIPTOR_LIMIT = 64 };
 
@@ -192,8 +192,7 @@ void service(void)
         status = last_status;
         break;
     case 2: {
-        unsigned s = regs.c & 63, h = (regs.d >> 8) & 255,
-                 c = ((regs.c >> 8) & 255) | ((regs.c & 0xc0) << 2);
+        unsigned s = regs.c & 63, h = (regs.d >> 8) & 255, c = ((regs.c >> 8) & 255) | ((regs.c & 0xc0) << 2);
         if (!s || h == 255 || !resident_read((c * 255 + h) * 63 + s - 1, (u8)regs.a, buf))
             status = 4;
         break;
@@ -266,8 +265,7 @@ void service(void)
 }
 static bool iso_descriptor(void)
 {
-    return sector[1] == 'C' && sector[2] == 'D' && sector[3] == '0' &&
-           sector[4] == '0' && sector[5] == '1';
+    return sector[1] == 'C' && sector[2] == 'D' && sector[3] == '0' && sector[4] == '0' && sector[5] == '1';
 }
 
 /* A readable first sector still identifies media when no ISO label is available.
@@ -339,8 +337,7 @@ static bool optical_boot(const struct drive *d)
         u32 target = (u32)seg << 4, bytes = (u32)count * 512;
         if (!bytes || target < 0x500 || target + bytes > resident_base)
             return false;
-        cd = (struct cdstatus){
-            .size = sizeof cd, .drive = 0xe0, .lba = lba, .segment = seg, .count = count};
+        cd = (struct cdstatus){.size = sizeof cd, .drive = 0xe0, .lba = lba, .segment = seg, .count = count};
         jump_address = target;
         for (unsigned j = 0; j < bytes; j += 2048) {
             if (!read_blocks(d, lba + j / 2048, 1, sector))
@@ -382,8 +379,7 @@ static const char *boot(unsigned index, int part)
         if (sector[510] != 0x55 || sector[511] != 0xaa) {
             debug_field("Signature bytes at offset 510: ", (sector[510] << 8) | sector[511]);
             debug_puts("\n");
-            return part >= 0 ? "partition boot sector has no 55AA signature."
-                             : "disk sector 0 has no 55AA signature.";
+            return part >= 0 ? "partition boot sector has no 55AA signature." : "disk sector 0 has no 55AA signature.";
         }
         jump_address = 0x7c00;
         memcpy((void *)jump_address, sector, 512);

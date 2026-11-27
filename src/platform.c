@@ -290,7 +290,10 @@ _Noreturn void reboot_to_firmware(void)
     } while (!expired(end));
 
     /* PCs without an i8042 can reset on CPU shutdown (triple fault). */
-    const struct { u16 limit; u32 base; } PACK empty_idt = {0, 0};
+    const struct {
+        u16 limit;
+        u32 base;
+    } PACK empty_idt = {0, 0};
     __asm__ volatile("cli; lidt %0; int3" : : "m"(empty_idt) : "memory");
     for (;;)
         __asm__ volatile("hlt");

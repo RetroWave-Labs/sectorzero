@@ -19,8 +19,8 @@ void trace_hid_result(bool completed_late, u32 error);
 void trace_keyboard_call(u16 key, unsigned queued);
 void trace_read(u8 fn, u64 lba, unsigned count, u32 dest);
 void trace_result(const char *state, bool failed);
-void trace_ehci(const char *state, const struct transfer *t, u32 token, bool failed,
-                u16 first_frame, u32 overlay_token);
+void trace_ehci(const char *state, const struct transfer *t, u32 token, bool failed, u16 first_frame,
+                u32 overlay_token);
 #else
 #define trace_hid_poll(...) ((void)0)
 #define trace_hid_down(...) ((void)0)

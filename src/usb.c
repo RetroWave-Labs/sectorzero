@@ -19,7 +19,7 @@ static struct {
 enum { DEFAULT_DELAY_MS = 500, DEFAULT_PERIOD_MS = 92 };
 static u16 repeat_delay = DEFAULT_DELAY_MS, repeat_period = DEFAULT_PERIOD_MS;
 #ifdef SECTORZERO_DEBUG
-bool trace_usb_scan;  /* BIOS console calls are safe during the menu scan. */
+bool trace_usb_scan; /* BIOS console calls are safe during the menu scan. */
 #endif
 static u32 tag;
 static u8 config[512] ALIGN(16);
@@ -69,8 +69,7 @@ static void discover(u16 id, u32 cls)
     u32 command = type == UHCI ? 5 : 2;
     pci_write(id, 4, (pci_read(id, 4) & 0xffff) | command);
 }
-static int transfer(struct device *d, struct pipe *p, unsigned token, void *buf, unsigned len,
-                    bool periodic)
+static int transfer(struct device *d, struct pipe *p, unsigned token, void *buf, unsigned len, bool periodic)
 {
     if (!d->h->ready || !p->packet)
         return -1;
@@ -156,8 +155,7 @@ void usb_report_read_error(void)
     }
 }
 
-static void trace_read_failure(u8 command, const char *phase, unsigned expected, int received,
-                               const struct csw *cs)
+static void trace_read_failure(u8 command, const char *phase, unsigned expected, int received, const struct csw *cs)
 {
     if (command == 0x28) {
         read_error.phase = phase;
@@ -173,11 +171,7 @@ static void trace_read_failure(u8 command, const char *phase, unsigned expected,
 
 static bool scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsigned len)
 {
-    struct cbw cb = {.sig = 0x43425355,
-                     .tag = ++tag,
-                     .len = len,
-                     .flags = 0x80,
-                     .cdb_len = d->atapi ? 12 : clen};
+    struct cbw cb = {.sig = 0x43425355, .tag = ++tag, .len = len, .flags = 0x80, .cdb_len = d->atapi ? 12 : clen};
     struct csw cs = {0};
     memcpy(cb.cmd, cmd, clen);
     int got = transfer(d, &d->out, OUT, &cb, sizeof cb, false);
@@ -252,8 +246,7 @@ static void format_storage_name(char *name, const u8 *inquiry)
 static bool publish(struct device *d)
 {
     for (unsigned i = 0; i < drive_count; i++)
-        if ((drives[i].kind == USB_DISK || drives[i].kind == USB_CD) &&
-            drives[i].id == (unsigned)(d - devices))
+        if ((drives[i].kind == USB_DISK || drives[i].kind == USB_CD) && drives[i].id == (unsigned)(d - devices))
             return true;
     u8 cmd[10] = {0x12, 0, 0, 0, 36}, info[36];
     if (!scsi(d, cmd, 6, info, sizeof info)) {
@@ -284,8 +277,8 @@ static bool publish(struct device *d)
             if (size != (type == 5 ? 2048u : 512u) || last == ~0u || drive_count == COUNT(drives))
                 return false;
             format_storage_name(d->storage_name, info);
-            drives[drive_count++] = (struct drive){type == 5 ? USB_CD : USB_DISK, d - devices, size,
-                                                   (u64)last + 1, false};
+            drives[drive_count++] =
+                (struct drive){type == 5 ? USB_CD : USB_DISK, d - devices, size, (u64)last + 1, false};
             if (type == 5)
                 probe_cd_volume(&drives[drive_count - 1], d->storage_name);
             return true;
@@ -318,8 +311,7 @@ static bool enumerate(struct device *d)
     if (control(d, 0x80, 6, 0x200, 0, config, 9) != 9)
         return false;
     unsigned size = config[2] | (config[3] << 8);
-    if (size < 9 || size > sizeof config ||
-        control(d, 0x80, 6, 0x200, 0, config, size) != (int)size)
+    if (size < 9 || size > sizeof config || control(d, 0x80, 6, 0x200, 0, config, size) != (int)size)
         return false;
     u8 cfg = config[5], role = 0, key_interval = 0;
     for (unsigned i = 0; i + 2 <= size;) {
@@ -429,9 +421,7 @@ void usb_scan(bool watch_late)
                                  : "EHCI companion routing unavailable\n");
                 continue;
             }
-            h->ready = h->type == EHCI   ? ehci_init(h)
-                       : h->type == OHCI ? ohci_init(h)
-                                         : uhci_init(h);
+            h->ready = h->type == EHCI ? ehci_init(h) : h->type == OHCI ? ohci_init(h) : uhci_init(h);
             if (!h->ready || trace_usb_scan) {
                 say(host_name(h->type));
                 say(h->ready ? " ready\n" : " unavailable\n");
@@ -448,9 +438,7 @@ void usb_scan(bool watch_late)
             for (unsigned p = 0; p < h->ports; p++) {
                 if (nd == COUNT(devices) || !(connected & (1u << p)))
                     continue;
-                int s = h->type == EHCI   ? ehci_port(h, p)
-                        : h->type == OHCI ? ohci_port(h, p)
-                                          : uhci_port(h, p);
+                int s = h->type == EHCI ? ehci_port(h, p) : h->type == OHCI ? ohci_port(h, p) : uhci_port(h, p);
                 if (s < 0)
                     continue;
                 struct device *d = &devices[nd];
@@ -685,8 +673,7 @@ static void repeat_key(void)
         frame = keyboard_frame(d->h);
         /* A client may go an entire 2048 ms frame cycle without polling.
            The BIOS tick disambiguates long gaps when IRQ0 is running. */
-        if (((frame - repeat.frame) & 0x7ff) < repeat.wait &&
-            bios_ticks_since(bios_ticks(), repeat.bios_tick) < 38)
+        if (((frame - repeat.frame) & 0x7ff) < repeat.wait && bios_ticks_since(bios_ticks(), repeat.bios_tick) < 38)
             return;
     }
     if (!keyboard_connected(d)) {
@@ -767,10 +754,8 @@ static void poll_keyboards(void)
         mods |= devices[i].modifiers;
     /* INT 16h AH=12h: low byte has combined Ctrl/Alt and individual
        Shift keys; high byte distinguishes left and right Ctrl/Alt. */
-    usb_shift_flags = locks | (mods & 2) | ((mods >> 5) & 1) |
-                      ((mods & 0x11) ? 4 : 0) | ((mods & 0x44) ? 8 : 0) |
-                      ((mods & 1) << 8) | ((mods & 4) << 7) |
-                      ((mods & 0x10) << 6) | ((mods & 0x40) << 5);
+    usb_shift_flags = locks | (mods & 2) | ((mods >> 5) & 1) | ((mods & 0x11) ? 4 : 0) | ((mods & 0x44) ? 8 : 0) |
+                      ((mods & 1) << 8) | ((mods & 4) << 7) | ((mods & 0x10) << 6) | ((mods & 0x40) << 5);
 }
 
 u16 usb_bios_key(bool consume)

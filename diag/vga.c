@@ -64,8 +64,7 @@ static bool text_page(unsigned rows)
 {
     u8 mode = *(volatile u8 *)0x449;
     u16 offset = *(volatile u16 *)0x44e;
-    if ((mode != 2 && mode != 3 && mode != 7) || *(volatile u16 *)0x44a != COLS ||
-        offset > 0x8000 - rows * COLS * 2)
+    if ((mode != 2 && mode != 3 && mode != 7) || *(volatile u16 *)0x44a != COLS || offset > 0x8000 - rows * COLS * 2)
         return false;
     page = (volatile u16 *)((mode == 7 ? 0xb0000u : 0xb8000u) + offset);
     return true;
@@ -126,8 +125,7 @@ void trace_result(const char *result, bool failed)
     reading = false;
 }
 
-static void transfer_line(unsigned index, const char *phase, u8 ep, u32 bytes, u32 token,
-                          u32 status)
+static void transfer_line(unsigned index, const char *phase, u8 ep, u32 bytes, u32 token, u32 status)
 {
     row(index);
     text(index == 1 ? "SZHC " : "SZERR ");
@@ -142,8 +140,7 @@ static void transfer_line(unsigned index, const char *phase, u8 ep, u32 bytes, u
     number(status, 8);
 }
 
-void trace_ehci(const char *phase, const struct transfer *t, u32 token, bool failed,
-                u16 first_frame, u32 overlay_token)
+void trace_ehci(const char *phase, const struct transfer *t, u32 token, bool failed, u16 first_frame, u32 overlay_token)
 {
     if (!reading || t->periodic)
         return;

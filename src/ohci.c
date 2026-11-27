@@ -62,7 +62,6 @@ struct schedule {
 };
 static struct schedule schedules[8] ALIGN(4096);
 
-
 /* A controller can hardwire more than eight low bits of HcHCCA to zero.
    Only try addresses while it is stopped, before it may write a frame. */
 static bool set_schedule_address(struct host *h)
@@ -122,10 +121,8 @@ static bool start_schedule(struct host *h, u32 wake, u32 fi)
         u32 timing = fi | (((fi - 210) * 6 / 7) << 16);
         wr(h, FRAME_INTERVAL, timing | ((~reg(h, FRAME_INTERVAL)) & 0x80000000u));
         wr(h, PERIODIC_START, fi * 9 / 10);
-        if ((reg(h, FRAME_INTERVAL) & 0x7fff3fff) == timing &&
-            reg(h, PERIODIC_START) == fi * 9 / 10 &&
-            reg(h, CONTROL_HEAD) == phys(&s->control.ed) &&
-            reg(h, BULK_HEAD) == phys(&s->bulk.ed)) {
+        if ((reg(h, FRAME_INTERVAL) & 0x7fff3fff) == timing && reg(h, PERIODIC_START) == fi * 9 / 10 &&
+            reg(h, CONTROL_HEAD) == phys(&s->control.ed) && reg(h, BULK_HEAD) == phys(&s->bulk.ed)) {
             wr(h, INTERRUPT_STATUS, ~0u);
             pci_write(h->pci, 4, (pci_read(h->pci, 4) & 0xffff) | 4);
             wr(h, CONTROL, OPERATIONAL | CONTROL_LIST | BULK_LIST | wake);
@@ -353,8 +350,7 @@ struct queue_trace {
     u32 ctl, cmd, irq, pci, list, current, head, tail, flags, frame, ram_frame, port;
 };
 
-static void report_failure(struct transfer *t, struct queue *q, const struct queue_trace *d,
-                           unsigned first_frame)
+static void report_failure(struct transfer *t, struct queue *q, const struct queue_trace *d, unsigned first_frame)
 {
     debug_field("OHCI transfer failed, ep ", t->p->ep);
     debug_field(" token ", t->token);
@@ -393,8 +389,7 @@ int ohci_transfer(struct transfer *t)
     struct otd *td = (void *)q->ed.tail;
     u32 tail = phys(td == q->td ? q->td + 1 : q->td);
     unsigned token = t->token == SETUP ? 0 : t->token == IN ? 2 : 1;
-    q->ed.control =
-        t->d->addr | (t->p->ep << 7) | (t->d->speed == LOW ? 1 << 13 : 0) | (t->p->packet << 16);
+    q->ed.control = t->d->addr | (t->p->ep << 7) | (t->d->speed == LOW ? 1 << 13 : 0) | (t->p->packet << 16);
     td->flags = 0xf0000000 | (1 << 18) | (token << 19) | ((2u + t->p->toggle) << 24);
     td->start = t->len ? phys(t->buf) : 0;
     td->end = t->len ? td->start + t->len - 1 : 0;

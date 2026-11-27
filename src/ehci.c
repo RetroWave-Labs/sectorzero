@@ -2,11 +2,25 @@
 #include "debug.h"
 
 enum {
-    CMD = 0, STATUS = 4, INTR = 8, FRAME_INDEX = 0x0c,
-    CONFIGFLAG = 0x40, PORTSC = 0x44, PORT_CHANGE_BITS = 0x2a,
-    RUN = 1, HC_RESET = 2, PERIODIC_ENABLE = 0x10, ASYNC_ENABLE = 0x20,
-    HALTED = 1 << 12, HOST_ERROR = 1 << 4, ITC_1MS = 8 << 16,
-    END = 1, QH_LINK = 2, HEAD = 1 << 15, TD_HALTED = 0x40, TD_ACTIVE = 0x80,
+    CMD = 0,
+    STATUS = 4,
+    INTR = 8,
+    FRAME_INDEX = 0x0c,
+    CONFIGFLAG = 0x40,
+    PORTSC = 0x44,
+    PORT_CHANGE_BITS = 0x2a,
+    RUN = 1,
+    HC_RESET = 2,
+    PERIODIC_ENABLE = 0x10,
+    ASYNC_ENABLE = 0x20,
+    HALTED = 1 << 12,
+    HOST_ERROR = 1 << 4,
+    ITC_1MS = 8 << 16,
+    END = 1,
+    QH_LINK = 2,
+    HEAD = 1 << 15,
+    TD_HALTED = 0x40,
+    TD_ACTIVE = 0x80,
 };
 
 struct qtd {
@@ -190,8 +204,7 @@ static bool set_schedule(struct host *h, u32 enable, bool on)
     if (cmd & RUN) {
         wr(h, CMD, on ? cmd | enable : cmd & ~enable);
         u32 mask = enable << 10;
-        if (reg_wait(h, STATUS, mask, on ? mask : 0, 100) &&
-            !(reg(h, STATUS) & (HALTED | HOST_ERROR)))
+        if (reg_wait(h, STATUS, mask, on ? mask : 0, 100) && !(reg(h, STATUS) & (HALTED | HOST_ERROR)))
             return true;
     }
     ehci_stop(h);
@@ -232,8 +245,7 @@ int ehci_transfer(struct transfer *t)
     unsigned offset = addr & 4095;
     if (t->len > 5 * 4096u - offset)
         return -1;
-    u32 endpoint = t->d->addr | (t->p->ep << 8) | (2 << 12) | (1 << 14) |
-                   ((u32)t->p->packet << 16);
+    u32 endpoint = t->d->addr | (t->p->ep << 8) | (2 << 12) | (1 << 14) | ((u32)t->p->packet << 16);
 #ifdef SECTORZERO_DEBUG
     u16 first_frame = reg(h, FRAME_INDEX);
 #endif
@@ -264,8 +276,7 @@ int ehci_transfer(struct transfer *t)
     for (unsigned i = 1; i < COUNT(td->page); i++)
         td->page[i] = offset + t->len > 4096 * i ? addr - offset + 4096 * i : 0;
     barrier();
-    td->token = ((u32)t->p->toggle << 31) | (t->len << 16) | (1 << 15) |
-                (3 << 10) | (t->token << 8) | TD_ACTIVE;
+    td->token = ((u32)t->p->toggle << 31) | (t->len << 16) | (1 << 15) | (3 << 10) | (t->token << 8) | TD_ACTIVE;
     barrier();
     if (t->periodic && !set_schedule(h, PERIODIC_ENABLE, true))
         return -1;
