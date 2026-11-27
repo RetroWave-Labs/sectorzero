@@ -45,6 +45,7 @@ Ship a PXELINUX-compatible `LINUX` image, a direct PXE network bootstrap program
 | ASUS Pundit-R (PCI option ROM) | **OpenWrt boot confirmed on hardware, 2026-11-27.** The operator selected Sector Zero from the AMI F8 boot menu and booted OpenWrt from the Kingston USB stick. The option ROM is associated with the ATI SB200 EHCI controller (`1002:4345`). The BIOS image retains iPXE for the 3Com NIC (`10b7:9202`). |
 | Linutop 2 (PCI option ROM) | **OpenWrt boot confirmed on hardware, 2026-11-27.** The operator used the `0` startup hotkey to enter Sector Zero and booted OpenWrt from the Kingston USB stick. Award Setup showed no separate Sector Zero boot item. The Linutop has no exposed COM port, so the serial hotkey was untested on this board. |
 | ECS K7S5A V3.1 (PCI option ROM) | **Confirmed on hardware, 2026-11-27.** The AMI BIOS ran Sector Zero in the 3Com NIC's option ROM slot (`10b7:9200`) in place of iPXE. Pressing `0` during POST selected Sector Zero, and the menu appeared after POST. |
+| ECS K7S5A V3.1 (NEC PCI USB card) | **USB boot confirmed on hardware, 2026-11-27.** The operator booted the Kingston on EHCI port 2 after a scan of about ten seconds. OpenWrt identified the DataTraveler 3.0 (`0951:1666`) at 480 Mb/s on port 2 of the NEC EHCI function (`00:0b.2`, `1033:00e0`, rev 04). The Dell keyboard used the VIA UHCI function at `00:13.1`. The two SiS and two NEC OHCI root hubs had no attached devices in OpenWrt. |
 
 ### USBODE Circle and kernel loading on physical hardware
 
