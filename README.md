@@ -4,7 +4,7 @@ Sector Zero is a text-mode boot manager for older x86 PCs with a legacy BIOS. St
 
 The same image supports VGA and a two-way serial console. The default is COM1 at 115200 8N1. VGA is optional. The serial path works without an i8042. After handoff, configure the next loader and OS for serial output too.
 
-A directly attached USB boot keyboard remains available to BIOS programs through INT 16h after selecting a drive. This lets you type a label or edit kernel arguments at the Syslinux `boot:` prompt, including when the keyboard and disk use different USB controllers. Sector Zero translates USB keys using the US layout. Hold a key to repeat it after a 500 ms delay, at about 11 characters per second. With a native USB keyboard, Sector Zero handles INT 16h AX=0305h (set delay and rate) and AX=0300h (restore defaults) locally. A PS/2 keyboard used alongside it keeps its firmware repeat settings. With only a firmware keyboard, the BIOS handles these calls. In the menu and while a BIOS client reads the keyboard, Ctrl+Alt+Delete reboots the PC and requests a full BIOS POST so the firmware can initialize its USB keyboard support again. Either Ctrl and Alt key works, with Delete or keypad Delete.
+A USB boot keyboard, either directly attached or connected through a hub, remains available to BIOS programs through INT 16h after selecting a drive. This lets you type a label or edit kernel arguments at the Syslinux `boot:` prompt, including when the keyboard and disk use different USB controllers. Sector Zero translates USB keys using the US layout. Hold a key to repeat it after a 500 ms delay, at about 11 characters per second. With a native USB keyboard, Sector Zero handles INT 16h AX=0305h (set delay and rate) and AX=0300h (restore defaults) locally. A PS/2 keyboard used alongside it keeps its firmware repeat settings. With only a firmware keyboard, the BIOS handles these calls. In the menu and while a BIOS client reads the keyboard, Ctrl+Alt+Delete reboots the PC and requests a full BIOS POST so the firmware can initialize its USB keyboard support again. Either Ctrl and Alt key works, with Delete or keypad Delete.
 
 ## Build and run
 
@@ -59,7 +59,7 @@ If the BIOS can no longer read sector 0, Sector Zero can use native USB for that
 match for the EDD disk capacity and the entire boot sector captured before USB initialization, including a valid
 MBR disk signature. The bootloader keeps the BIOS drive number and the other disks keep their original numbers.
 
-- **USB disk.** Directly attached USB Mass Storage Bulk-Only devices with 512-byte sectors. Sector Zero boots an MBR or a primary partition boot sector and serves the selected disk at BIOS drive `0x80`. Existing BIOS hard disks move up one drive number. Writes through the resident service return write-protect status.
+- **USB disk.** USB Mass Storage Bulk-Only devices with 512-byte sectors. Sector Zero boots an MBR or a primary partition boot sector and serves the selected disk at BIOS drive `0x80`. Existing BIOS hard disks move up one drive number. Writes through the resident service return write-protect status.
 - **USB CD-ROM.** 2048-byte logical blocks and x86 El Torito boot images. Sector Zero supplies the boot status and subsequent sector reads required by ISOLINUX.
 - **Local disk or CD.** Disks use BIOS EDD with a CHS fallback. A local CD needs firmware support for EDD optical reads.
 - **RAM disk.** An optional raw disk image passed as a Linux-protocol initrd can be chainloaded through the same read-only BIOS service. This also exercises the handoff independently of USB.
@@ -68,7 +68,9 @@ Both BIOS and USB CD-ROMs support no-emulation boot images and 1.2, 1.44 and 2.8
 
 For both BIOS and USB CD-ROMs, the menu shows the ISO 9660 volume label when available, for example `USB : CD-ROM RESCUE903 [EHCI port 1]`.
 
-The native drivers support EHCI, OHCI, UHCI, and directly attached HID boot keyboards. Use ports on the PC for both storage and keyboard. External hubs, xHCI, UEFI, El Torito hard-disk emulation, and disks that require SCSI READ CAPACITY(16) are outside this version. The read-only setting applies while using Sector Zero's BIOS interface. An OS with its own disk driver controls subsequent access.
+The EHCI, OHCI and UHCI drivers scan USB 1.x and USB 2.0 hubs, including hubs in series. A path such as `[OHCI port 1.4.3]` identifies root port 1, then ports 4 and 3 on successive hubs. Press R after attaching a drive or changing ports. A disk and a HID boot keyboard can share a hub, including while Syslinux uses the resident disk and keyboard services.
+
+xHCI, UEFI, El Torito hard-disk emulation, and disks that require SCSI READ CAPACITY(16) are outside this version. The read-only setting applies while using Sector Zero's BIOS interface. An OS with its own disk driver controls subsequent access.
 
 ## Diagnostic build
 

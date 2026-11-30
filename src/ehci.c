@@ -259,7 +259,7 @@ static bool set_schedule(struct host *h, u32 enable, bool on)
     return false;
 }
 
-static bool configure_async(struct host *h, unsigned index, u32 endpoint)
+static bool configure_async(struct host *h, unsigned index, u32 endpoint, u32 caps)
 {
     struct schedule *s = (void *)h->root;
     struct queue *q = &s->async[index];
@@ -268,7 +268,7 @@ static bool configure_async(struct host *h, unsigned index, u32 endpoint)
     s->producer[index] = 0;
     /* The horizontal link remains part of the controller's permanent ring. */
     q->qh.ep = endpoint;
-    q->qh.caps = 1u << 30;
+    q->qh.caps = caps;
     q->qh.current = 0;
     q->qh.next = phys(q->td);
     q->qh.alt = END;
@@ -293,7 +293,26 @@ int ehci_transfer(struct transfer *t)
     unsigned offset = addr & 4095;
     if (t->len > 5 * 4096u - offset)
         return -1;
-    u32 endpoint = t->d->addr | (t->p->ep << 8) | (2 << 12) | (1 << 14) | ((u32)t->p->packet << 16);
+    u32 endpoint = t->d->addr | (t->p->ep << 8) | (1 << 14) | ((u32)t->p->packet << 16);
+    u32 caps = 1u << 30;
+    if (t->d->speed == HIGH) {
+        endpoint |= 2 << 12;
+    } else {
+        /* The first high-speed upstream hub translates every transaction on
+           this full/low-speed branch. Its port is required even at address 0. */
+        struct device *child = t->d;
+        while (child->parent && child->parent->speed != HIGH)
+            child = child->parent;
+        if (!child->parent)
+            return -1;
+        caps |= ((u32)child->hub_port << 23) | (child->parent->addr << 16);
+        if (t->d->speed == LOW)
+            endpoint |= 1 << 12;
+        if (!t->p->ep)
+            endpoint |= 1 << 27; /* split control endpoint */
+        if (t->periodic)
+            caps |= 0x1c << 8; /* start in microframe 0, complete in 2..4 */
+    }
 #ifdef SECTORZERO_FULL_TRACE
     u16 first_frame = reg(h, FRAME_INDEX);
 #endif
@@ -306,13 +325,13 @@ int ehci_transfer(struct transfer *t)
         memset(qh, 0, sizeof *qh);
         qh->link = qh->alt = END;
         qh->ep = endpoint;
-        qh->caps = (1u << 30) | 1;
+        qh->caps = caps | 1;
         qh->next = phys(td);
         td->next = td->alt = END;
     } else {
         endpoint |= 4u << 28; /* The reclamation head is a separate, halted QH. */
-        if (qh->ep != endpoint || (qh->token & TD_HALTED)) {
-            if (!configure_async(h, index, endpoint))
+        if (qh->ep != endpoint || qh->caps != caps || (qh->token & TD_HALTED)) {
+            if (!configure_async(h, index, endpoint, caps))
                 return -1;
             td = &q->td[0];
         }
@@ -351,7 +370,7 @@ int ehci_transfer(struct transfer *t)
         }
 #endif
     } else if (failed) {
-        if (!configure_async(h, index, endpoint))
+        if (!configure_async(h, index, endpoint, caps))
             return -1;
     } else {
         s->producer[index] ^= 1;

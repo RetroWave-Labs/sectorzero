@@ -20,10 +20,12 @@ struct pipe {
 };
 struct device {
     struct host *h;
-    u8 addr, speed, port;
+    struct device *parent;          /* upstream hub; port remains the zero-based root port */
+    u8 addr, speed, port, hub_port; /* hub_port is one-based, as on the wire */
     struct pipe ctrl, in, out, key;
     u8 iface, key_iface;
-    bool storage, keyboard, atapi, buffered_keyboard;
+    bool storage, keyboard, atapi, hub;
+    u8 key_queue; /* one-based UHCI queue, zero for synchronous polling */
     u8 held[6], modifiers;
     char storage_name[ISO_VOLUME_ID_BYTES + 1]; /* SCSI vendor/product or ISO volume ID */
 };
@@ -59,7 +61,7 @@ int ohci_port(struct host *, unsigned);
 int ohci_transfer(struct transfer *);
 bool uhci_init(struct host *);
 void uhci_reset_for_reboot(struct host *);
-void uhci_start_keyboard(struct device *, unsigned interval);
+bool uhci_start_keyboard(struct device *, unsigned interval);
 int uhci_keyboard_report(struct device *, u8 report[8]);
 void uhci_forget_keyboards(struct host *);
 int uhci_port(struct host *, unsigned);

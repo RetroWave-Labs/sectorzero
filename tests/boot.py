@@ -41,6 +41,8 @@ CASES = [
     "serial-append",
     "serial-invalid",
     *CONTROLLERS,
+    "hub-ohci",
+    "hub-uhci",
     "usb-names",
     "usb-cd",
     "local-cd",
@@ -380,6 +382,43 @@ def select_drive(guest, menu, target):
     guest.send(b"\r")
 
 
+def check_hub(controller, tmp, log_dir):
+    image = partitioned(tmp, syslinux_disk(tmp, prompt=True))
+    args = ["-device", CONTROLLERS[controller] + ",id=hc",
+            "-device", "usb-hub,bus=hc.0,port=1,port-power=on,ports=4",
+            "-device", "usb-hub,bus=hc.0,port=1.4,port-power=on,ports=4",
+            "-drive", f"if=none,id=stick,file={image},format=raw,readonly=on",
+            "-drive", f"if=none,id=again,file={image},format=raw,readonly=on",
+            "-device", "usb-storage,id=removable,bus=hc.0,port=1.4.1,drive=stick",
+            "-device", "usb-kbd,bus=hc.0,port=1.2,usb_version=1"]
+    if controller == "uhci":
+        # Two buffered keyboards below one root port must have distinct DMA queues.
+        args += ["-device", "usb-kbd,bus=hc.0,port=1.4.2,usb_version=1"]
+    guest = Guest(entry("linux", tmp) + args, tmp)
+    try:
+        menu = guest.wait(MENU)
+        path = f"[{controller.upper()} port 1.4.1]".encode()
+        assert path in menu, menu
+        guest.command("device_del", id="removable")
+        guest.press("r")
+        assert path not in guest.wait(MENU)
+        guest.command("device_add", driver="usb-storage", id="reinserted", bus="hc.0", port="1.4.3", drive="again")
+        guest.press("r")
+        menu = guest.wait(MENU)
+        assert path not in menu and path.replace(b".1]", b".3]") in menu, menu
+        select_drive(guest, menu, b"USB : ")
+        guest.wait(b"boot:")
+        for key in "probe":
+            guest.press(key)
+            guest.wait(key.encode())
+        guest.press("ret")
+        guest.wait(b"ISOLINUX PAYLOAD OK")
+    finally:
+        guest.close()
+        if log_dir:
+            (log_dir / f"hub-{controller}.log").write_bytes(guest.log)
+
+
 def launch_from_network_menu(guest):
     guest.wait(b"Network boot", 35)
     guest.wait(b"Launch Sector Zero")
@@ -467,6 +506,10 @@ def main():
         with disk.open("ab") as f:
             f.truncate(2 << 20)
         for name in cases:
+            if name in ("hub-uhci", "hub-ohci"):
+                check_hub(name[4:], tmp, args.log_dir)
+                print("PASS", name, flush=True)
+                continue
             media, target, success = [], None, b"PAYLOAD READ OK"
             cmdline = ""
             hid_actions = name in ("hid-actions", "hid-actions-i8042")

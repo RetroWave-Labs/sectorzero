@@ -324,6 +324,8 @@ static bool enumerate(struct device *d)
                 say("\n");
             }
             role = 0;
+            if (!p[3] && p[5] == 9)
+                d->hub = true;
             if (!p[3] && p[5] == 8 && p[7] == 0x50 && (p[6] == 6 || p[6] == 2 || p[6] == 5)) {
                 role = 1;
                 d->iface = p[2];
@@ -355,12 +357,91 @@ static bool enumerate(struct device *d)
     if (d->key.packet && control(d, 0x21, 11, 0, d->key_iface, 0, 0) >= 0) {
         d->keyboard = true;
         control(d, 0x21, 10, 0, d->key_iface, 0, 0);
-        if (d->h->type == UHCI && d->key.packet >= 8 && key_interval) {
-            uhci_start_keyboard(d, key_interval);
-            d->buffered_keyboard = buffered_keyboards = true;
-        }
+        if (d->h->type == UHCI && d->key.packet >= 8 && key_interval && uhci_start_keyboard(d, key_interval))
+            buffered_keyboards = true;
     }
     return true;
+}
+
+static bool attach_device(struct host *h, unsigned root, unsigned speed, struct device *parent, unsigned port)
+{
+    struct device *d = &devices[nd];
+    memset(d, 0, sizeof *d);
+    d->h = h;
+    d->port = root;
+    d->speed = speed;
+    d->parent = parent;
+    d->hub_port = port;
+    if (enumerate(d)) {
+        nd++;
+        return true;
+    }
+    retry_ehci_port(d);
+    if (trace_usb_scan) {
+        debug_field("USB enumeration failed on port ", root + 1);
+        say("\n");
+    }
+    return false;
+}
+
+enum { PORT_ENABLE = 1, PORT_RESET = 4, PORT_POWER = 8, C_PORT_CONNECTION = 16, C_PORT_RESET = 20 };
+enum {
+    HUB_CONNECTED = 1,
+    HUB_ENABLED = 1 << PORT_ENABLE,
+    HUB_OVERCURRENT = 1 << 3,
+    HUB_RESETTING = 1 << PORT_RESET,
+    HUB_LOW_SPEED = 1 << 9,
+    HUB_HIGH_SPEED = 1 << 10,
+};
+
+static int hub_feature(struct device *hub, unsigned port, bool set, unsigned feature)
+{
+    return control(hub, 0x23, set ? 3 : 1, feature, port, NULL, 0);
+}
+
+static int hub_status(struct device *hub, unsigned port)
+{
+    u16 status[2];
+    if (control(hub, 0xa3, 0, 0, port, status, sizeof status) != sizeof status)
+        return -1;
+    return status[0];
+}
+
+static void scan_hub(struct device *hub)
+{
+    u8 desc[7]; /* Fixed prefix of a USB 1.x/2.0 hub descriptor. */
+    if (control(hub, 0xa0, 6, 0x2900, 0, desc, sizeof desc) != sizeof desc || desc[1] != 0x29 ||
+        desc[0] < sizeof desc || !desc[2] || desc[2] > 127)
+        return;
+    for (unsigned port = 1; port <= desc[2]; port++)
+        hub_feature(hub, port, true, PORT_POWER);
+    delay(2 * desc[5] + 100); /* power-good time, then connection debounce */
+    for (unsigned port = 1; port <= desc[2] && nd < COUNT(devices) && hub->h->ready; port++) {
+        int status = hub_status(hub, port);
+        if (status < 0 || !(status & HUB_CONNECTED) || (status & HUB_OVERCURRENT))
+            continue;
+        hub_feature(hub, port, false, C_PORT_CONNECTION);
+        if (hub_feature(hub, port, true, PORT_RESET) < 0)
+            continue;
+        u32 end = deadline(500);
+        do {
+            delay(10);
+            status = hub_status(hub, port);
+            if (status < 0 || !(status & HUB_CONNECTED) || (status & (HUB_RESETTING | HUB_ENABLED)) == HUB_ENABLED)
+                break;
+        } while (!expired(end));
+        unsigned ready = HUB_CONNECTED | HUB_ENABLED;
+        if (status >= 0 && (status & (ready | HUB_RESETTING | HUB_OVERCURRENT)) == ready) {
+            hub_feature(hub, port, false, C_PORT_RESET);
+            delay(10); /* USB reset recovery before the first SETUP */
+            unsigned speed = status & HUB_HIGH_SPEED ? HIGH : status & HUB_LOW_SPEED ? LOW : FULL;
+            if (attach_device(hub->h, hub->port, speed, hub, port))
+                continue;
+        }
+        /* Isolate a device that may still answer at address zero. */
+        if (hub_feature(hub, port, false, PORT_ENABLE) < 0)
+            break;
+    }
 }
 static void forget_devices(void)
 {
@@ -441,22 +522,14 @@ void usb_scan(bool watch_late)
                 int s = h->type == EHCI ? ehci_port(h, p) : h->type == OHCI ? ohci_port(h, p) : uhci_port(h, p);
                 if (s < 0)
                     continue;
-                struct device *d = &devices[nd];
-                memset(d, 0, sizeof *d);
-                d->h = h;
-                d->port = p;
-                d->speed = s;
-                if (enumerate(d))
-                    nd++;
-                else {
-                    retry_ehci_port(d);
-                    if (trace_usb_scan) {
-                        debug_field("USB enumeration failed on port ", p + 1);
-                        say("\n");
-                    }
-                }
+                attach_device(h, p, s, NULL, 0);
             }
         }
+    /* Scanning appends children to the same bounded array. A hub is addressed
+       before any of its children is reset to the default address. */
+    for (unsigned i = 0; i < nd && nd < COUNT(devices); i++)
+        if (devices[i].hub && devices[i].h->ready)
+            scan_hub(&devices[i]);
     bool needed[COUNT(hosts)] = {false};
     for (unsigned i = 0; i < nd; i++) {
         struct device *d = devices + i;
@@ -586,6 +659,24 @@ bool usb_finish(int keep_device)
     }
     return have_keyboard;
 }
+static void show_port(const struct device *d)
+{
+    unsigned port = d->port + 1;
+    if (d->parent) {
+        show_port(d->parent);
+        say(".");
+        port = d->hub_port;
+    }
+    char n[4];
+    unsigned pos = sizeof n - 1;
+    n[pos] = 0;
+    do {
+        n[--pos] = '0' + port % 10;
+        port /= 10;
+    } while (port);
+    say(n + pos);
+}
+
 void usb_menu_label(unsigned id, bool optical)
 {
     const struct device *d = devices + id;
@@ -596,14 +687,7 @@ void usb_menu_label(unsigned id, bool optical)
     say(" [");
     say(host_name(d->h->type));
     say(" port ");
-    unsigned p = d->port + 1;
-    char n[3] = {0};
-    if (p >= 10) {
-        n[0] = '1';
-        n[1] = '0' + p - 10;
-    } else
-        n[0] = '0' + p;
-    say(n);
+    show_port(d);
     say("]");
 }
 static u8 locks;
@@ -633,6 +717,13 @@ static bool keyboard_connected(struct device *d)
     struct host *h = d->h;
     if (!h->ready)
         return false;
+    /* A hub can remain on the root port after the keyboard was unplugged. */
+    while (d->parent) {
+        int status = hub_status(d->parent, d->hub_port);
+        if (status < 0 || (status & (HUB_CONNECTED | HUB_ENABLED)) != (HUB_CONNECTED | HUB_ENABLED))
+            return false;
+        d = d->parent;
+    }
     if (h->type == UHCI)
         return (inw(h->base + 16 + 2 * d->port) & 5) == 5;
     if (h->type == EHCI)
@@ -744,16 +835,16 @@ static void poll_keyboards(void)
         next_poll = deadline(15);
     for (unsigned i = 0; i < nd; i++) {
         struct device *d = &devices[i];
-        if (!d->keyboard || (!due && !d->buffered_keyboard))
+        if (!d->keyboard || (!due && !d->key_queue))
             continue;
-        unsigned limit = d->buffered_keyboard ? UHCI_KEY_REPORTS : 1;
+        unsigned limit = d->key_queue ? UHCI_KEY_REPORTS : 1;
         for (unsigned j = 0; j < limit; j++) {
             /* A single report can introduce up to six new keys. */
             if (COUNT(queued) - queued_count < COUNT(d->held))
                 break;
             u8 report[8];
-            int size = d->buffered_keyboard ? uhci_keyboard_report(d, report)
-                                            : transfer(d, &d->key, IN, report, sizeof report, true);
+            int size =
+                d->key_queue ? uhci_keyboard_report(d, report) : transfer(d, &d->key, IN, report, sizeof report, true);
             if (due || size >= 0)
                 trace_hid_poll(d, report, size);
             if (size != sizeof report)
@@ -762,7 +853,7 @@ static void poll_keyboards(void)
         }
     }
     /* Drain real transitions first, including any buffered release. */
-    if (due || (repeat.device && repeat.device->buffered_keyboard))
+    if (due || (repeat.device && repeat.device->key_queue))
         repeat_key();
     u8 mods = 0;
     for (unsigned i = 0; i < nd; i++)

@@ -32,7 +32,8 @@ struct key_queue {
 };
 struct schedule {
     struct qhead every_frame, work;
-    struct key_queue keys[ROOT_PORTS];
+    struct key_queue keys[2]; /* shared by root and downstream keyboards; extra keyboards use polling */
+    unsigned key_count;
     u32 *frames;
 };
 static struct schedule schedules[MAX_USB_HOSTS];
@@ -67,6 +68,7 @@ static bool halt(struct host *h)
 /* Rebuild links only with DMA stopped. */
 static void empty_schedule(struct schedule *s)
 {
+    s->key_count = 0;
     s->work.element = s->work.next = TERMINATE;
     s->every_frame.next = phys(&s->work) | QUEUE_HEAD;
     s->every_frame.element = TERMINATE;
@@ -145,10 +147,13 @@ int uhci_port(struct host *h, unsigned p)
 }
 /* Low/full-speed interrupt endpoints give bInterval in milliseconds.
    Use a power-of-two frame period no greater than that interval. */
-void uhci_start_keyboard(struct device *d, unsigned interval)
+bool uhci_start_keyboard(struct device *d, unsigned interval)
 {
     struct schedule *s = (void *)d->h->root;
-    struct key_queue *k = &s->keys[d->port];
+    if (s->key_count == COUNT(s->keys))
+        return false;
+    struct key_queue *k = &s->keys[s->key_count++];
+    d->key_queue = s->key_count;
     unsigned period = 1;
     while (period * 2 <= interval)
         period *= 2;
@@ -175,6 +180,7 @@ void uhci_start_keyboard(struct device *d, unsigned interval)
         for (unsigned i = phase; i < COUNT(frame_lists[0]); i += period)
             s->frames[i] = link;
     }
+    return true;
 }
 
 int uhci_keyboard_report(struct device *d, u8 report[8])
@@ -182,7 +188,7 @@ int uhci_keyboard_report(struct device *d, u8 report[8])
     if (!d->h->ready)
         return -1;
     struct schedule *s = (void *)d->h->root;
-    struct key_queue *k = &s->keys[d->port];
+    struct key_queue *k = &s->keys[d->key_queue - 1];
     struct utd *td = &k->td[k->head];
     u32 status = td->status;
     if (status & ACTIVE)

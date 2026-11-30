@@ -31,11 +31,22 @@ Ship a PXELINUX-compatible `LINUX` image, a direct PXE network bootstrap program
 ## TODO
 
 - [x] Show a rotating indicator on COM1 and VGA during startup and manual USB rescans in the normal build.
+- [x] Enumerate USB 1.x/2.0 hubs and their children. On QEMU OHCI and UHCI, verify rescan and typing at the chainloaded Syslinux prompt behind cascaded hubs.
+- [ ] Verify a high-speed disk and a full- or low-speed keyboard on a physical high-speed hub. The keyboard exercises EHCI split transactions.
+- [ ] Report optical boot failures and storage readiness more precisely in the release build. Measure space savings across the core and its packaging first. The tested PCM-5825F BIOS with iPXE has 349 bytes of flash space left.
+- [ ] Add optional USB autoboot for PXELINUX. Select the first native USB boot device even when the BIOS also lists it as a disk or multiple USB devices are present. Allow time for late detection and open the menu if no USB device is found.
+
+The hub build still fits the 32 KiB standalone hotkey ROM. With the PCM-5825F
+combined-ROM recipe and GCC 16.2.0, the added hub code exceeded the flash budget
+by 157 bytes. Adding `-fomit-frame-pointer -fno-move-loop-invariants` when
+compiling and linking the Sector Zero core left 116 bytes free in a UniBIOS trial
+image with the same iPXE payload.
 
 ## Test matrix
 
 | Platform | What to verify |
 | --- | --- |
+| QEMU with cascaded USB hubs | On OHCI and UHCI, the Syslinux disk moved from port `1.4.1` to `1.4.3` on rescan. A keyboard behind the hub typed the boot label and the payload ran. A separate OHCI run loaded the OpenWrt Geode kernel from the disk through both hubs and reached preinit. |
 | QEMU with SeaBIOS | Test a non-Geode CPU, each USB controller family, headless serial with i8042 disabled, and VGA with a USB keyboard. Attach the test disk and optical drive to the emulated USB bus. Exercise PXE, floppy, CD, and option ROM entry, a late device, a missing device, and a recoverable read error. |
 | 86Box, ASUS P5A with Award BIOS 1011.005 | The floppy image reached the serial menu on 86Box 6.0. On a 7.0 development build, Award ran the 32 KiB hotkey ROM mapped at `0xD0000` on a Generic ISA ROM Board. With the floppy drive disabled, pressing `0` on COM1 selected the menu and it opened after POST. With the boot floppy inserted, letting the ROM count down through `0` allowed normal floppy boot. |
 | 86Box `757b9f2f5`, ASUS P5A with VIA VT83C572 | In the Media menu, USB port 4 (PCI card) corresponds to UHCI port 1 in Sector Zero. The test disk booted both as a USB flash drive and as a SCSI disk behind the USB Mass Storage bridge on that port. After floppy startup and selection over COM1, both payload runs read LBA 1 through INT 13h and printed `PAYLOAD READ OK`. |
