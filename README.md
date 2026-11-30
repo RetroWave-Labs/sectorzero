@@ -60,13 +60,15 @@ match for the EDD disk capacity and the entire boot sector captured before USB i
 MBR disk signature. The bootloader keeps the BIOS drive number and the other disks keep their original numbers.
 
 - **USB disk.** Directly attached USB Mass Storage Bulk-Only devices with 512-byte sectors. Sector Zero boots an MBR or a primary partition boot sector and serves the selected disk at BIOS drive `0x80`. Existing BIOS hard disks move up one drive number. Writes through the resident service return write-protect status.
-- **USB CD-ROM.** 2048-byte logical blocks and x86 El Torito no-emulation boot images. Sector Zero supplies the boot status and subsequent sector reads required by ISOLINUX.
+- **USB CD-ROM.** 2048-byte logical blocks and x86 El Torito boot images. Sector Zero supplies the boot status and subsequent sector reads required by ISOLINUX.
 - **Local disk or CD.** Disks use BIOS EDD with a CHS fallback. A local CD needs firmware support for EDD optical reads.
 - **RAM disk.** An optional raw disk image passed as a Linux-protocol initrd can be chainloaded through the same read-only BIOS service. This also exercises the handoff independently of USB.
 
+Both BIOS and USB CD-ROMs support no-emulation boot images and 1.2, 1.44 and 2.88 MB floppy images. A floppy image boots as drive `0x00` with read-only 512-byte sectors. The original BIOS drive A: is accessible as B: while emulation is active.
+
 For both BIOS and USB CD-ROMs, the menu shows the ISO 9660 volume label when available, for example `USB : CD-ROM RESCUE903 [EHCI port 1]`.
 
-The native drivers support EHCI, OHCI, UHCI, and directly attached HID boot keyboards. Use ports on the PC for both storage and keyboard. External hubs, xHCI, UEFI, El Torito floppy/hard-disk emulation, and disks that require SCSI READ CAPACITY(16) are outside this version. The read-only setting applies while using Sector Zero's BIOS interface. An OS with its own disk driver controls subsequent access.
+The native drivers support EHCI, OHCI, UHCI, and directly attached HID boot keyboards. Use ports on the PC for both storage and keyboard. External hubs, xHCI, UEFI, El Torito hard-disk emulation, and disks that require SCSI READ CAPACITY(16) are outside this version. The read-only setting applies while using Sector Zero's BIOS interface. An OS with its own disk driver controls subsequent access.
 
 ## Diagnostic build
 

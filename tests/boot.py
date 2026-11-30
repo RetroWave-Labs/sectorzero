@@ -41,6 +41,10 @@ CASES = [
     "usb-names",
     "usb-cd",
     "local-cd",
+    "usb-cd-floppy-1200",
+    "usb-cd-floppy-1440",
+    "usb-cd-floppy-2880",
+    "local-cd-floppy-2880",
     "ram",
     "partition",
     "late",
@@ -334,6 +338,21 @@ def isolinux_cd(tmp):
         image,
         directory,
     )
+    return image
+
+
+def floppy_cd(tmp, kib):
+    media, spt = {1200: (1, 15), 1440: (2, 18), 2880: (3, 36)}[kib]
+    directory = tmp / "floppy-cd"
+    directory.mkdir(exist_ok=True)
+    floppy = directory / "boot.img"
+    run("nasm", f"-DFLOPPY_MEDIA={media}", f"-DFLOPPY_SPT={spt}", "-f", "bin",
+        ROOT / "tests/record.asm", "-o", floppy)
+    with floppy.open("r+b") as f:
+        f.truncate(kib * 1024)
+    image = tmp / "floppy-cd.iso"
+    run("xorriso", "-as", "mkisofs", "-quiet", "-V", "SECTOR_ZERO_TEST", "-b", "boot.img",
+        "-boot-load-size", "1", "-o", image, directory)
     return image
 
 
@@ -672,13 +691,22 @@ def main():
                     ]
                 else:
                     media += ["-cpu", "pentium"]
-            if name in ("usb-cd", "local-cd"):
-                iso = isolinux_cd(tmp)
-                if name == "usb-cd":
+            if name.startswith(("usb-cd", "local-cd")):
+                if "-floppy-" in name:
+                    iso = floppy_cd(tmp, int(name.rsplit("-", 1)[1]))
+                else:
+                    iso = isolinux_cd(tmp)
+                    success = b"ISOLINUX PAYLOAD OK"
+                if name.startswith("usb-cd"):
                     media, target = usb_args("ehci", iso, True), b"USB : CD-ROM SECTOR_ZERO_TEST [EHCI port 1]"
                 else:
                     media, target = ["-cdrom", str(iso)], b"BIOS: CD-ROM SECTOR_ZERO_TEST [0xe0]"
-                success = b"ISOLINUX PAYLOAD OK"
+                if "-floppy-" in name:
+                    original = tmp / "original-floppy.img"
+                    with original.open("wb") as f:
+                        f.write(b"ORIG")
+                        f.truncate(1440 * 1024)
+                    media += ["-drive", f"file={original},format=raw,if=floppy,readonly=on"]
             if name in ("disk-trace", "bad-trace", "ohci-queue-recovery", "late-ohci", "uhci-sector-error",
                         "keyboard-ehci", "keyboard-bios", "syslinux-keyboard-trace", "syslinux-uhci-keyboard"):
                 start = "debug"

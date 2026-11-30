@@ -18,7 +18,35 @@ cd_success: db "ISOLINUX PAYLOAD OK",13,10,0
     cmp byte [0x475],ALIAS_DRIVE-0x80+1
     jne fail
 %endif
-%ifdef CHS_TEST
+%ifdef FLOPPY_SPT
+    test dl,dl
+    jnz fail
+    mov ah,8
+    int 0x13
+    jc fail
+    cmp cx,(79 << 8) | FLOPPY_SPT
+    jne fail
+    cmp dh,1
+    jne fail
+    xor dx,dx
+    mov ax,0x4b01
+    mov si,0x600
+    int 0x13
+    jc fail
+    cmp word [si+1],FLOPPY_MEDIA ; media type and boot drive 00h
+    jne fail
+    cmp word [si+14],1          ; catalog requested one 512-byte sector
+    jne fail
+    xor ax,ax
+    mov es,ax
+    mov bx,0x7000
+    mov ax,0x0202               ; cross a 2048-byte optical block boundary
+    mov cx,4
+    int 0x13
+    jc fail
+    cmp dword [0x7200],"NEXT"
+    jne fail
+%elifdef CHS_TEST
     mov ax,0x201
     mov cx,2
     xor dh,dh
@@ -43,6 +71,30 @@ cd_success: db "ISOLINUX PAYLOAD OK",13,10,0
 %endif
     cmp dword [0x7000],"DATA"
     jne fail
+%ifdef FLOPPY_SPT
+    ; The firmware's original A: is B: while the image is active.
+    mov dx,1
+    mov ax,0x0201
+    mov cx,1
+    int 0x13
+    jc fail
+    cmp dword [0x7000],"ORIG"
+    jne fail
+    mov dx,0x7f
+    mov ax,0x4b00
+    mov si,0x600
+    int 0x13
+    jc fail
+    ; Termination restores the original drive number.
+    xor dx,dx
+    mov ax,0x0201
+    mov cx,1
+    mov bx,0x7000
+    int 0x13
+    jc fail
+    cmp dword [0x7000],"ORIG"
+    jne fail
+%endif
 %ifdef ALIAS_DRIVE
 %if ALIAS_DRIVE == 0x81
     mov dl,0x80                 ; the firmware still serves the original IDE disk
@@ -110,4 +162,11 @@ packet: db 16,0
 times 510-($-$$) db 0
 dw 0xaa55
 db "DATA"
+%ifdef FLOPPY_SPT
+times 3*512-($-$$) db 0
+db "DATA"
+times 4*512-($-$$) db 0
+db "NEXT"
+%else
 times 1024-($-$$) db 0
+%endif

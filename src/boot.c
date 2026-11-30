@@ -6,6 +6,7 @@
 struct drive drives[32];
 unsigned drive_count;
 extern u8 virtual_id, local_cd, disk_count, shift_bios_disks, resident_keyboard, resident_end[];
+extern u8 floppy_count;
 static struct drive selected;
 static u8 last_status;
 struct dap {
@@ -27,9 +28,14 @@ struct cdstatus {
     u8 size, media, drive, controller;
     u32 lba;
     u16 device, buffer, segment, count;
-    u8 geometry[3];
+    u8 last_cylinder, sectors_per_track, last_head;
 } PACK;
 static struct cdstatus cd;
+/* El Torito media types 1..3 all have 80 cylinders and two heads. */
+static const u8 floppy_spt[] = {0, 15, 18, 36};
+static const u8 floppy_bios_type[] = {0, 2, 4, 5};
+static u8 floppy_params[] = {0xaf, 2, 37, 2, 0, 0x1b, 0xff, 0x54, 0xf6, 15, 8};
+static u8 saved_floppy_equipment;
 static u8 sector[2048] ALIGN(16);
 static u8 local_buffer[2048] ALIGN(16);
 enum { ATA_MODEL_BYTES = 40 };
@@ -270,28 +276,56 @@ static u32 cylinders(void)
     u32 c = n > 1024u * 255 * 63 ? 1024 : ((u32)n / (255 * 63));
     return c ? c : 1;
 }
-static bool resident_read(u64 lba, unsigned n, void *p)
+static bool read_floppy(u32 lba, unsigned n, u8 *dest)
+{
+    u32 blocks = 80u * 2 * cd.sectors_per_track;
+    if (lba >= blocks || n > blocks - lba)
+        return false;
+    while (n) {
+        unsigned offset = lba % 4, count = 4 - offset;
+        if (count > n)
+            count = n;
+        if (!read_blocks(&selected, cd.lba + lba / 4, 1, sector))
+            return false;
+        memcpy(dest, sector + offset * 512, count * 512);
+        dest += count * 512;
+        lba += count;
+        n -= count;
+    }
+    return true;
+}
+static bool resident_read(u64 lba, unsigned n, void *p, bool floppy)
 {
     trace_read(regs.a >> 8, lba, n, phys(p));
     if (!n || n > 127 || lba > 0xffffffffu) {
         trace_result("RANGE", true);
         return false;
     }
-    u64 end = (u64)phys(p) + n * selected.block;
+    u64 end = (u64)phys(p) + n * (floppy ? 512 : selected.block);
     if (end > 0x100000000ull || (phys(p) < phys(resident_end) && end > resident_base)) {
         trace_result("RANGE", true);
         return false;
     }
-    bool ok = read_blocks(&selected, lba, n, p);
+    bool ok;
+    if (floppy) {
+        /* A local CD uses the shared BIOS register frame for its EDD reads. */
+        struct regs caller = regs;
+        ok = read_floppy(lba, n, p);
+        regs = caller;
+    } else {
+        ok = read_blocks(&selected, lba, n, p);
+    }
     trace_result(ok ? "DONE" : "ERROR", !ok);
     return ok;
 }
 void service(void)
 {
     u8 fn = regs.a >> 8, status = 0;
+    bool floppy = floppy_count && (u8)regs.d == 0;
     void *ds_si = farptr(regs.ds, regs.si);
     u8 *buf = farptr(regs.es, regs.b);
-    unsigned cyl = cylinders() - 1;
+    unsigned cyl = floppy ? 79 : cylinders() - 1;
+    unsigned heads = floppy ? 2 : 255, spt = floppy ? cd.sectors_per_track : 63;
     switch (fn) {
     case 0:
     case 0x10:
@@ -301,7 +335,7 @@ void service(void)
         break;
     case 2: {
         unsigned s = regs.c & 63, h = (regs.d >> 8) & 255, c = ((regs.c >> 8) & 255) | ((regs.c & 0xc0) << 2);
-        if (!s || h == 255 || !resident_read((c * 255 + h) * 63 + s - 1, (u8)regs.a, buf))
+        if (!s || s > spt || h >= heads || !resident_read((c * heads + h) * spt + s - 1, (u8)regs.a, buf, floppy))
             status = 4;
         break;
     }
@@ -311,17 +345,27 @@ void service(void)
         status = 3;
         break;
     case 8:
-        regs.c = ((cyl & 255) << 8) | ((cyl >> 2) & 0xc0) | 63;
-        regs.d = (254 << 8) | *(volatile u8 *)0x475;
+        regs.c = ((cyl & 255) << 8) | ((cyl >> 2) & 0xc0) | spt;
+        regs.d = ((heads - 1) << 8) | (floppy ? floppy_count : *(volatile u8 *)0x475);
+        if (floppy) {
+            regs.b = floppy_bios_type[cd.media];
+            regs.es = phys(floppy_params) >> 4;
+            regs.di = phys(floppy_params) & 15;
+        }
         break;
     case 0x15:
+        if (floppy) {
+            regs.a = 0x0100;
+            regs.flags = 0;
+            return;
+        }
         regs.c = (u32)selected.blocks >> 16;
         regs.d = (u16)selected.blocks;
         regs.a = 0x0300;
         regs.flags = 0;
         return;
     case 0x41:
-        if ((u16)regs.b != 0x55aa) {
+        if (floppy || (u16)regs.b != 0x55aa) {
             status = 1;
             break;
         }
@@ -331,6 +375,10 @@ void service(void)
         regs.flags = 0;
         return;
     case 0x42: {
+        if (floppy) {
+            status = 1;
+            break;
+        }
         struct dap *p = ds_si;
         void *dest = farptr(p->seg, p->off);
         if (p->size >= 24 && p->seg == 0xffff && p->off == 0xffff) {
@@ -343,7 +391,7 @@ void service(void)
             }
             dest = (void *)(u32)flat;
         }
-        if (p->size < 16 || p->pad || !resident_read(p->lba, p->count, dest)) {
+        if (p->size < 16 || p->pad || !resident_read(p->lba, p->count, dest, false)) {
             p->count = 0;
             status = 4;
         }
@@ -351,7 +399,7 @@ void service(void)
     }
     case 0x48: {
         struct parameters *p = ds_si;
-        if (p->len < 26) {
+        if (floppy || p->len < 26) {
             status = 1;
             break;
         }
@@ -359,9 +407,16 @@ void service(void)
         break;
     }
     case 0x4b:
-        if ((selected.kind == USB_CD || selected.kind == BIOS_CD) && (u8)regs.a == 1)
+        if ((selected.kind == USB_CD || selected.kind == BIOS_CD) && (u8)regs.a == 1) {
             memcpy(ds_si, &cd, sizeof cd);
-        else
+        } else if (floppy_count && (u8)regs.a == 0) {
+            memcpy(ds_si, &cd, sizeof cd);
+            volatile u8 *equipment = (void *)0x410;
+            *equipment = (*equipment & ~0xc1) | saved_floppy_equipment;
+            floppy_count = 0;
+            cd.media = 0;
+            cd.drive = virtual_id;
+        } else
             status = 1;
         break;
     default:
@@ -435,8 +490,9 @@ static bool optical_boot(const struct drive *d)
             x86 = e[1] == 0;
             continue;
         }
-        if (!x86 || e[0] != 0x88 || e[1] != 0)
+        if (!x86 || e[0] != 0x88 || e[1] >= COUNT(floppy_spt))
             continue;
+        u8 media = e[1], spt = floppy_spt[media];
         u16 seg = e[2] | (e[3] << 8), count = e[6] | (e[7] << 8);
         if (!seg)
             seg = 0x7c0;
@@ -445,7 +501,15 @@ static bool optical_boot(const struct drive *d)
         u32 target = (u32)seg << 4, bytes = (u32)count * 512;
         if (!bytes || target < 0x500 || target + bytes > resident_base)
             return false;
-        cd = (struct cdstatus){.size = sizeof cd, .drive = 0xe0, .lba = lba, .segment = seg, .count = count};
+        unsigned floppy_sectors = 80u * 2 * spt;
+        if (spt && (count > floppy_sectors || (u64)lba + floppy_sectors / 4 > d->blocks))
+            return false;
+        cd = (struct cdstatus){.size = sizeof cd, .media = media, .lba = lba, .segment = seg, .count = count};
+        if (spt) {
+            cd.last_cylinder = 79;
+            cd.sectors_per_track = spt;
+            cd.last_head = 1;
+        }
         jump_address = target;
         for (unsigned j = 0; j < bytes; j += 2048) {
             if (!read_blocks(d, lba + j / 2048, 1, sector))
@@ -505,8 +569,25 @@ static const char *boot(unsigned index, int part)
         boot_drive = selected.id;
         if (optical) {
             local_cd = 1;
-            virtual_id = cd.drive = boot_drive;
+            virtual_id = boot_drive;
         }
+    }
+    if (optical) {
+        if (cd.media) {
+            volatile u8 *equipment = (void *)0x410;
+            saved_floppy_equipment = *equipment & 0xc1;
+            /* Bits 7:6 hold the floppy count minus one when bit 0 is set. */
+            floppy_count = 1;
+            if (saved_floppy_equipment & 1) {
+                floppy_count = (saved_floppy_equipment >> 6) + 1;
+                if (floppy_count == 1)
+                    floppy_count = 2;
+            }
+            *equipment = (*equipment & ~0xc1) | ((floppy_count - 1) << 6) | 1;
+            floppy_params[4] = cd.sectors_per_track;
+            boot_drive = 0;
+        }
+        cd.drive = boot_drive;
     }
     if (virtual_id || resident_keyboard)
         bios(0xf0);

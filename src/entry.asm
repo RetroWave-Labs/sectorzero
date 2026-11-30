@@ -224,6 +224,35 @@ install:
     mov [es:0x15*4+2],cs
     jmp enter_pm
 disk_interrupt:
+    cmp byte [cs:floppy_count],0
+    je .check_disk
+    cmp byte [cs:service_kind],0 ; an EDD read for the backing CD calls the firmware
+    jne .chain
+    test dl,dl
+    jz .dispatch                 ; A: is the image inside the CD
+    cmp dl,1
+    je .floppy
+    cmp dl,0x7f                  ; El Torito status/termination wildcard
+    jne .check_disk
+    cmp ah,0x4b
+    je .dispatch
+    jmp short .chain
+.floppy:
+    ; The original A: is available as B:. Other drive IDs stay in place.
+    cmp ah,8
+    je .floppy_geometry
+    dec dl
+    pushf
+    call far [cs:old13]
+    inc dl
+    jmp return_carry
+.floppy_geometry:
+    dec dl
+    pushf
+    call far [cs:old13]
+    mov dl,[cs:floppy_count]
+    jmp return_carry
+.check_disk:
     cmp dl,[cs:virtual_id]
     je .ours
     cmp byte [cs:shift_bios_disks],0
@@ -567,6 +596,8 @@ global virtual_id
 virtual_id: db 0
 global local_cd
 local_cd: db 0
+global floppy_count
+floppy_count: db 0
 global disk_count
 disk_count: db 0
 global shift_bios_disks
