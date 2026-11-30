@@ -606,8 +606,10 @@ bios_op: db 0
 mode: db 0
 global boot_cmdline
 boot_cmdline: times 256 db 0     ; Linux boot protocol 2.03, including the NUL
-align 16
-times 2048 db 0
+; Used only after relocation. Reserve it in RAM within reach of 16-bit SP.
+section .rmstack nobits alloc write align=16
+resb 2048
+global rm_stack_top
 rm_stack_top:
 section .bss
 alignb 16
