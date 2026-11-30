@@ -169,7 +169,7 @@ static void trace_read_failure(u8 command, const char *phase, unsigned expected,
 #define trace_read_failure(command, phase, expected, received, cs) ((void)0)
 #endif
 
-static bool scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsigned len)
+static int scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsigned len)
 {
     struct cbw cb = {.sig = 0x43425355, .tag = ++tag, .len = len, .flags = 0x80, .cdb_len = d->atapi ? 12 : clen};
     struct csw cs = {0};
@@ -199,16 +199,16 @@ static bool scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsi
         trace_read_failure(cmd[0], "status", sizeof cs, got, &cs);
         goto recover;
     }
-    if (!cs.status && !cs.residue && pos == len)
-        return true;
+    if (!cs.status && cs.residue == len - pos && (pos == len || cmd[0] == 3))
+        return pos;
     trace_read_failure(cmd[0], "result", len, pos, &cs);
-    return false;
+    return -1;
 recover:
     control(d, 0x21, 0xff, 0, d->iface, 0, 0);
     control(d, 2, 1, 0, 128 | d->in.ep, 0, 0);
     control(d, 2, 1, 0, d->out.ep, 0, 0);
     d->in.toggle = d->out.toggle = 0;
-    return false;
+    return -1;
 }
 static u32 be32(const u8 *p)
 {
@@ -243,17 +243,73 @@ static void format_storage_name(char *name, const u8 *inquiry)
     *out = 0;
 }
 
+static void show_port(const struct device *d)
+{
+    unsigned port = d->port + 1;
+    if (d->parent) {
+        show_port(d->parent);
+        say(".");
+        port = d->hub_port;
+    }
+    char n[4];
+    unsigned pos = sizeof n - 1;
+    n[pos] = 0;
+    do {
+        n[--pos] = '0' + port % 10;
+        port /= 10;
+    } while (port);
+    say(n + pos);
+}
+
+static void show_location(const struct device *d)
+{
+    say(" [");
+    say(host_name(d->h->type));
+    say(" port ");
+    show_port(d);
+    say("]");
+}
+
+static bool storage_issue(struct device *d, const char *reason)
+{
+    say("USB storage");
+    show_location(d);
+    say(": ");
+    say(reason);
+    say("\n");
+    return false;
+}
+
+static const char *capacity_error(struct device *d)
+{
+    u8 sense[18];
+    const u8 cmd[6] = {3, 0, 0, 0, sizeof sense, 0};
+    int n = scsi(d, cmd, sizeof cmd, sense, sizeof sense);
+    if (n >= 4) {
+        u8 format = sense[0] & 0x7f;
+        unsigned key, asc;
+        if ((format == 0x70 || format == 0x71) && n >= 14 && sense[7] >= 6) {
+            key = sense[2] & 15;
+            asc = sense[12];
+        } else if (format == 0x72 || format == 0x73) {
+            key = sense[1] & 15;
+            asc = sense[2];
+        } else
+            return "cannot read capacity";
+        if (key == 2)
+            return asc == 0x3a ? "no medium" : "drive not ready";
+    }
+    return "cannot read capacity";
+}
 static bool publish(struct device *d)
 {
     for (unsigned i = 0; i < drive_count; i++)
         if ((drives[i].kind == USB_DISK || drives[i].kind == USB_CD) && drives[i].id == (unsigned)(d - devices))
             return true;
     u8 cmd[10] = {0x12, 0, 0, 0, 36}, info[36];
-    if (!scsi(d, cmd, 6, info, sizeof info)) {
+    if (scsi(d, cmd, 6, info, sizeof info) < 0) {
         retry_ehci_port(d);
-        if (trace_usb_scan)
-            say("USB storage INQUIRY failed\n");
-        return false;
+        return storage_issue(d, "inquiry failed");
     }
     unsigned type = info[0] & 31;
     if (type != 0 && type != 5) {
@@ -264,17 +320,22 @@ static bool publish(struct device *d)
         return false;
     }
     u8 capacity[8];
+    const char *reason;
     for (unsigned retry = 0; retry < 5; retry++) {
         memset(cmd, 0, sizeof cmd);
         cmd[0] = 0x25;
-        if (scsi(d, cmd, 10, capacity, 8)) {
+        if (scsi(d, cmd, 10, capacity, 8) >= 0) {
             u32 size = be32(capacity + 4), last = be32(capacity);
             if (trace_usb_scan) {
                 debug_field("USB storage last LBA ", last);
                 debug_field(" block bytes ", size);
                 say("\n");
             }
-            if (size != (type == 5 ? 2048u : 512u) || last == ~0u || drive_count == COUNT(drives))
+            if (size != (type == 5 ? 2048u : 512u))
+                return storage_issue(d, "unsupported block size");
+            if (last == ~0u)
+                return storage_issue(d, "capacity exceeds READ(10)");
+            if (drive_count == COUNT(drives))
                 return false;
             format_storage_name(d->storage_name, info);
             drives[drive_count++] =
@@ -283,17 +344,11 @@ static bool publish(struct device *d)
                 probe_cd_volume(&drives[drive_count - 1], d->storage_name);
             return true;
         }
-        u8 sense[18];
-        memset(cmd, 0, sizeof cmd);
-        cmd[0] = 3;
-        cmd[4] = 18;
-        scsi(d, cmd, 6, sense, sizeof sense);
+        reason = capacity_error(d);
         delay(100);
     }
     retry_ehci_port(d);
-    if (trace_usb_scan)
-        say("USB storage READ CAPACITY failed\n");
-    return false;
+    return storage_issue(d, reason);
 }
 static bool enumerate(struct device *d)
 {
@@ -605,7 +660,7 @@ bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
         return false;
     u8 cmd[10] = {0x28, 0, lba >> 24, lba >> 16, lba >> 8, lba, 0, count >> 8, count};
     for (int retry = 0; retry < 2 && devices[n].h->ready; retry++)
-        if (scsi(devices + n, cmd, sizeof cmd, buf, count * size))
+        if (scsi(devices + n, cmd, sizeof cmd, buf, count * size) >= 0)
             return true;
     return false;
 }
@@ -659,24 +714,6 @@ bool usb_finish(int keep_device)
     }
     return have_keyboard;
 }
-static void show_port(const struct device *d)
-{
-    unsigned port = d->port + 1;
-    if (d->parent) {
-        show_port(d->parent);
-        say(".");
-        port = d->hub_port;
-    }
-    char n[4];
-    unsigned pos = sizeof n - 1;
-    n[pos] = 0;
-    do {
-        n[--pos] = '0' + port % 10;
-        port /= 10;
-    } while (port);
-    say(n + pos);
-}
-
 void usb_menu_label(unsigned id, bool optical)
 {
     const struct device *d = devices + id;
@@ -684,11 +721,7 @@ void usb_menu_label(unsigned id, bool optical)
         show_cd_name(d->storage_name);
     else
         say(d->storage_name[0] ? d->storage_name : "Disk");
-    say(" [");
-    say(host_name(d->h->type));
-    say(" port ");
-    show_port(d);
-    say("]");
+    show_location(d);
 }
 static u8 locks;
 extern u16 usb_shift_flags;

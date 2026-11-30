@@ -46,6 +46,11 @@ CASES = [
     "usb-names",
     "usb-cd",
     "local-cd",
+    "usb-empty-reader",
+    "local-cd-invalid-catalog",
+    "usb-cd-hard-emulation",
+    "usb-cd-later-entry",
+    "usb-cd-image-io",
     "usb-cd-floppy-1200",
     "usb-cd-floppy-1440",
     "usb-cd-floppy-2880",
@@ -353,6 +358,36 @@ def isolinux_cd(tmp):
         directory,
     )
     return image
+
+
+def optical_error_fixture(iso, case, tmp):
+    data = bytearray(iso.read_bytes())
+    catalog_lba, = struct.unpack_from("<I", data, 17 * 2048 + 71)
+    catalog = catalog_lba * 2048
+    entry = catalog + 32
+    if case == "local-cd-invalid-catalog":
+        data[catalog + 28] ^= 1
+        reason = "invalid El Torito catalog"
+    elif case == "usb-cd-image-io":
+        image_lba, = struct.unpack_from("<I", data, entry + 8)
+        # Allow the first image sector to load, then fail both attempts at the next.
+        struct.pack_into("<H", data, entry + 6, 8)
+        iso.write_bytes(data)
+        fault = tmp / "cd-read.conf"
+        fault.write_text(f'[inject-error]\nevent = "read_aio"\nsector = "{(image_lba + 1) * 4}"\nerrno = "5"\n')
+        message = f"Boot failed: cannot read boot image at CD LBA 0x{image_lba + 1:08x}"
+        return f"blkdebug:{fault}:{iso}", message.encode()
+    else:
+        if case == "usb-cd-later-entry":
+            section = entry + 32
+            data[section:section+4] = bytes((0x91, 0, 1, 0))
+            data[section+32:section+64] = data[entry:entry+32]
+        data[entry + 1] = 4
+        reason = "hard disk emulation unsupported"
+    iso.write_bytes(data)
+    if case == "usb-cd-later-entry":
+        return iso, b"ISOLINUX PAYLOAD OK"
+    return iso, f"Boot failed: {reason} at CD LBA 0x{catalog_lba:08x}".encode()
 
 
 def floppy_cd(tmp, kib):
@@ -746,12 +781,19 @@ def main():
                     ]
                 else:
                     media += ["-cpu", "pentium"]
+            if name == "usb-empty-reader":
+                iso = isolinux_cd(tmp)
+                media = ["-device", "pci-ohci,id=hc", "-device", "usb-bot,bus=hc.0,id=bot",
+                         "-drive", "if=none,id=tray,media=cdrom", "-device", "scsi-cd,bus=bot.0,drive=tray"]
+                target, success = b"USB : CD-ROM SECTOR_ZERO_TEST [OHCI port 1]", b"ISOLINUX PAYLOAD OK"
             if name.startswith(("usb-cd", "local-cd")):
                 if "-floppy-" in name:
                     iso = floppy_cd(tmp, int(name.rsplit("-", 1)[1]))
                 else:
                     iso = isolinux_cd(tmp)
                     success = b"ISOLINUX PAYLOAD OK"
+                if name in ("local-cd-invalid-catalog", "usb-cd-hard-emulation", "usb-cd-later-entry", "usb-cd-image-io"):
+                    iso, success = optical_error_fixture(iso, name, tmp)
                 if name.startswith("usb-cd"):
                     media, target = usb_args("ehci", iso, True), b"USB : CD-ROM SECTOR_ZERO_TEST [EHCI port 1]"
                 else:
@@ -832,6 +874,13 @@ def main():
                             guest.wait(MENU)
                             guest.send(b"r")
                 menu = guest.wait(MENU, 35)
+                if name == "usb-empty-reader":
+                    assert menu.count(b"USB storage [OHCI port 1]: no medium") == 1, menu
+                    assert b"USB : CD-ROM" not in menu
+                    guest.command("blockdev-change-medium", device="tray", filename=str(iso), format="raw")
+                    guest.send(b"r")
+                    menu = guest.wait(MENU)
+                    assert b"no medium" not in menu
                 if name == "chs":
                     rows = (b" > BIOS: Fixture CF [0x80]\r\n"
                             b"   BIOS: Fixture IDE 81 [0x81]\r\n"

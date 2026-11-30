@@ -33,14 +33,19 @@ Ship a PXELINUX-compatible `LINUX` image, a direct PXE network bootstrap program
 - [x] Show a rotating indicator on COM1 and VGA during startup and manual USB rescans in the normal build.
 - [x] Enumerate USB 1.x/2.0 hubs and their children. On QEMU OHCI and UHCI, verify rescan and typing at the chainloaded Syslinux prompt behind cascaded hubs.
 - [x] Verify a high-speed disk and a low-speed keyboard on a physical high-speed hub. The Linutop 2 test exercised EHCI split transactions through two cascaded hubs.
-- [ ] Report optical boot failures and storage readiness more precisely in the release build. Measure space savings across the core and its packaging first. The tested PCM-5825F BIOS with iPXE has 349 bytes of flash space left.
+- [x] Report El Torito failures with their stage and CD LBA in the release build. Report USB storage readiness failures with the controller and port path.
 - [ ] Add optional USB autoboot for PXELINUX. Select the first native USB boot device even when the BIOS also lists it as a disk or multiple USB devices are present. Allow time for late detection and open the menu if no USB device is found.
+- [ ] Add xHCI as a future build-time option, disabled by default for size-constrained BIOS ROMs.
 
 The hub build still fits the 32 KiB standalone hotkey ROM. With the PCM-5825F
 combined-ROM recipe and GCC 16.2.0, the added hub code exceeded the flash budget
 by 157 bytes. Adding `-fomit-frame-pointer -fno-move-loop-invariants` when
 compiling and linking the Sector Zero core left 116 bytes free in a UniBIOS trial
-image with the same iPXE payload.
+image with the same iPXE payload. With the release storage diagnostics and the
+RAM-only real-mode stack, that same compact profile produced a 17,852-byte
+packed core. UniBIOS dry-run measured 211,455 bytes of compressed records
+against the 210,981-byte PCM budget (474 bytes over). The previously tested
+PCM BIOS with iPXE, before hub support, has 349 bytes free.
 
 ## Test matrix
 

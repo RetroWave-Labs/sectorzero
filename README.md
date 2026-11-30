@@ -66,6 +66,11 @@ MBR disk signature. The bootloader keeps the BIOS drive number and the other dis
 
 Both BIOS and USB CD-ROMs support no-emulation boot images and 1.2, 1.44 and 2.88 MB floppy images. A floppy image boots as drive `0x00` with read-only 512-byte sectors. The original BIOS drive A: is accessible as B: while emulation is active.
 
+When an optical boot fails, the release menu reports the failing stage and the CD LBA in 2048-byte blocks.
+For example, an invalid catalog points to the catalog sector, and an image read error points to the sector that failed.
+After the usual readiness retries, a USB reader can report `no medium` or `drive not ready` together with its
+controller and port path. Insert the medium and press R to scan again.
+
 For both BIOS and USB CD-ROMs, the menu shows the ISO 9660 volume label when available, for example `USB : CD-ROM RESCUE903 [EHCI port 1]`.
 
 The EHCI, OHCI and UHCI drivers scan USB 1.x and USB 2.0 hubs, including hubs in series. A path such as `[OHCI port 1.4.3]` identifies root port 1, then ports 4 and 3 on successive hubs. Press R after attaching a drive or changing ports. A disk and a HID boot keyboard can share a hub, including while Syslinux uses the resident disk and keyboard services.

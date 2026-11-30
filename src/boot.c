@@ -459,30 +459,42 @@ bool probe_cd_volume(const struct drive *d, char *name)
     return true;
 }
 
-static bool optical_boot(const struct drive *d)
+struct boot_error {
+    bool has_lba;
+    u32 lba;
+};
+static const char *optical_boot(const struct drive *d, struct boot_error *error)
 {
+    error->has_lba = true;
     u32 catalog = 0;
     for (unsigned i = ISO_FIRST_DESCRIPTOR; i < ISO_DESCRIPTOR_LIMIT; i++) {
+        error->lba = i;
         if (!read_blocks(d, i, 1, sector))
-            return false;
+            return "cannot read ISO descriptor";
         if (!iso_descriptor() || sector[0] == 255)
-            return false;
+            break;
         const char *id = "EL TORITO SPECIFICATION";
         unsigned j = 0;
         while (id[j] && sector[7 + j] == id[j])
             j++;
         if (!sector[0] && !id[j]) {
             memcpy(&catalog, sector + 71, 4);
+            if (!catalog)
+                return "invalid El Torito catalog address";
             break;
         }
     }
-    if (!catalog || !read_blocks(d, catalog, 1, sector))
-        return false;
+    if (!catalog)
+        return "no El Torito boot record";
+    error->lba = catalog;
+    if (!read_blocks(d, catalog, 1, sector))
+        return "cannot read El Torito catalog";
     u16 sum = 0;
     for (unsigned i = 0; i < 32; i += 2)
         sum += sector[i] | (sector[i + 1] << 8);
     if (sum || sector[0] != 1 || sector[30] != 0x55 || sector[31] != 0xaa)
-        return false;
+        return "invalid El Torito catalog";
+    const char *reason = "no bootable x86 catalog entry";
     bool x86 = sector[1] == 0;
     for (unsigned i = 32; i + 32 <= sizeof sector; i += 32) {
         u8 *e = sector + i;
@@ -490,8 +502,12 @@ static bool optical_boot(const struct drive *d)
             x86 = e[1] == 0;
             continue;
         }
-        if (!x86 || e[0] != 0x88 || e[1] >= COUNT(floppy_spt))
+        if (!x86 || e[0] != 0x88)
             continue;
+        if (e[1] >= COUNT(floppy_spt)) {
+            reason = e[1] == 4 ? "hard disk emulation unsupported" : "unsupported El Torito media type";
+            continue;
+        }
         u8 media = e[1], spt = floppy_spt[media];
         u16 seg = e[2] | (e[3] << 8), count = e[6] | (e[7] << 8);
         if (!seg)
@@ -500,10 +516,14 @@ static bool optical_boot(const struct drive *d)
         memcpy(&lba, e + 8, 4);
         u32 target = (u32)seg << 4, bytes = (u32)count * 512;
         if (!bytes || target < 0x500 || target + bytes > resident_base)
-            return false;
+            return "invalid boot image load range";
         unsigned floppy_sectors = 80u * 2 * spt;
-        if (spt && (count > floppy_sectors || (u64)lba + floppy_sectors / 4 > d->blocks))
-            return false;
+        if (spt && count > floppy_sectors)
+            return "invalid floppy image load count";
+        error->lba = lba;
+        unsigned blocks = spt ? floppy_sectors / 4 : (bytes + 2047) / 2048;
+        if ((u64)lba + blocks > d->blocks || lba + (blocks - 1) < lba)
+            return "boot image exceeds disc";
         cd = (struct cdstatus){.size = sizeof cd, .media = media, .lba = lba, .segment = seg, .count = count};
         if (spt) {
             cd.last_cylinder = 79;
@@ -512,22 +532,25 @@ static bool optical_boot(const struct drive *d)
         }
         jump_address = target;
         for (unsigned j = 0; j < bytes; j += 2048) {
-            if (!read_blocks(d, lba + j / 2048, 1, sector))
-                return false;
+            error->lba = lba + j / 2048;
+            if (!read_blocks(d, error->lba, 1, sector))
+                return "cannot read boot image";
             memcpy((void *)(target + j), sector, bytes - j < 2048 ? bytes - j : 2048);
         }
-        return true;
+        error->has_lba = false;
+        return NULL;
     }
-    return false;
+    return reason;
 }
-static const char *boot(unsigned index, int part)
+static const char *boot(unsigned index, int part, struct boot_error *error)
 {
     selected = drives[index];
     jump_si = 0;
     bool optical = selected.kind == USB_CD || selected.kind == BIOS_CD;
     if (optical) {
-        if (!optical_boot(&selected))
-            return "could not load an x86 El Torito boot image.";
+        const char *reason = optical_boot(&selected, error);
+        if (reason)
+            return reason;
     } else {
         if (!read_boot_mbr(&drives[index])) {
             if (selected.kind == USB_DISK)
@@ -737,10 +760,15 @@ void menu(void)
         } else if ((c == 'p' || c == 'P') && drives[pos].block == 512)
             part = part == 3 ? -1 : part + 1;
         else if (c == '\r' || c == '\n') {
-            const char *reason = boot(pos, part);
+            struct boot_error error = {0};
+            const char *reason = boot(pos, part, &error);
             previous = drive_count;
             say("Boot failed: ");
             say(reason);
+            if (error.has_lba) {
+                say(" at CD LBA 0x");
+                hex(error.lba, 8);
+            }
             say("\n");
         } else
             continue;
