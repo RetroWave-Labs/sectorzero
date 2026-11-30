@@ -11,7 +11,7 @@ MENU_TRACE_OBJECTS = $(patsubst build/%.o,build/menu-trace/%.o,$(OBJECTS)) build
 
 HOTKEY_SOURCES = boot/rom.asm boot/rom-hotkey.inc boot/rom-console.inc
 
-.PHONY: all test clean FORCE
+.PHONY: all test size-report clean FORCE
 all: build/sectorzero.lkrn build/sectorzero.pxe build/sectorzero.img build/sectorzero.iso build/sectorzero.rom
 
 build:
@@ -69,6 +69,8 @@ build/sectorzero-hotkey-trace.rom: $(HOTKEY_SOURCES) diag/rom-post.inc tools/rom
 build/sectorzero-hotkey-menu32.rom: $(HOTKEY_SOURCES) diag/rom-post.inc tools/rom.py build/menu-trace/sectorzero.bin FORCE
 	$(NASM) -DROM_HOTKEY -DSECTORZERO_DEBUG -DROM_SLOT_BYTES=32768 -DCORE_FILE='"build/menu-trace/sectorzero.bin"' -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -DPCI_CLASS=$(PCI_CLASS) -f bin -o $@ $<
 	python3 tools/rom.py $@
+size-report: build/sectorzero.rom build/sectorzero-hotkey.rom
+	python3 tools/size-report.py
 test: all
 	python3 tests/boot.py
 clean:

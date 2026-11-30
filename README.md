@@ -112,6 +112,39 @@ NOHALT  1
 
 This makes Syslinux poll while idle. With the same Sector Zero image and USB keyboard in QEMU, the median time from injecting a tap to its echo on the serial console fell from 80 ms to 3.4 ms across 20 taps per configuration.
 
+## Measuring ROM space
+
+Run `make size-report` to build the release ROMs and rank their largest objects and linked symbols.
+The report shows the flat core size, the ROM wrapper and the bytes still available in each slot.
+It lists RAM-only sections separately. For example, the UHCI frame lists use 32 KiB of RAM and
+occupy zero bytes in the ROM.
+
+Save a snapshot before changing the code or compiler flags, then rebuild and compare:
+
+```sh
+make size-report
+python3 tools/size-report.py --save build/before.json
+# After editing and rebuilding the same targets:
+python3 tools/size-report.py --compare build/before.json --top 15
+```
+
+All sizes are in bytes. In a comparison, the second column gives the change from the snapshot.
+Object sizes are measured before the linker merges sections. With GCC LTO, the linker generates
+the C code and the linked-symbol ranking shows its size. Inlined code counts toward its caller.
+The assembly entry is included in the section and object totals.
+
+For a board build, pass the packed core and the finished BIOS from that build to measure both
+compression stages. The optional BIOS report uses `unibios inspect` to read the stored module
+sizes and the board's remaining space. Use `--unibios /path/to/unibios` if needed.
+
+```sh
+python3 tools/size-report.py --build-dir path/to/compact/build \
+    --packed-core path/to/pack/core.packed --bios path/to/board.bin
+```
+
+When a candidate exceeds the flash budget, `unibios apply --dry-run original.bin recipe.json`
+reports the required and available bytes before writing an image.
+
 ## Verification
 
 `make test` runs the QEMU/SeaBIOS suite with disposable media. The tests also need QEMU for x86, mtools, and the BIOS files from the Debian Syslinux, PXELINUX, and ISOLINUX packages. To boot an actual OpenWrt kernel through PXE → USB → MBR → Syslinux, run:
