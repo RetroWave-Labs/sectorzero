@@ -166,7 +166,50 @@ void trace_ehci(const char *phase, const struct transfer *t, u32 token, bool fai
     }
 }
 
-/* Keyboard counters start at handoff. Keep a short history so a release
+/* The menu can lose input before the resident INT 16h service is installed. */
+static struct {
+    unsigned polls, reports;
+    u8 last_usage;
+    u32 next_draw;
+} menu_hid;
+
+void trace_menu_scan(unsigned keyboards)
+{
+    memset(&menu_hid, 0, sizeof menu_hid);
+    say("Menu HID keyboards: ");
+    hex(keyboards, 2);
+    say("\n");
+}
+
+static void trace_menu_poll(const struct device *d, const u8 *report, int size)
+{
+    menu_hid.polls++;
+    if (size == 8) {
+        menu_hid.reports++;
+        for (unsigned i = 2; i < 8; i++)
+            if (report[i] > 3)
+                menu_hid.last_usage = report[i];
+    }
+    if (menu_hid.polls != 1 && size != 8 && !expired(menu_hid.next_draw))
+        return;
+    menu_hid.next_draw = deadline(200);
+    if (!text_page(1))
+        return;
+    row(0);
+    text("SZMENU ");
+    text(d->h->type == OHCI ? "OHCI" : d->h->type == EHCI ? "EHCI" : "UHCI");
+    text(" P=");
+    number(d->port + 1, 2);
+    text(" POLL=");
+    number(menu_hid.polls, 4);
+    text(" OK=");
+    number(menu_hid.reports, 4);
+    text(" KEY=");
+    number(menu_hid.last_usage, 2);
+    text(d->h->ready ? " RUN " : " STOP");
+}
+
+/* Resident keyboard counters start at handoff. Keep a short history so a release
    report and the caller's next empty peek cannot hide a missed press. */
 static struct {
     const struct device *source;
@@ -187,8 +230,10 @@ extern u8 resident_keyboard;
 
 void trace_hid_poll(const struct device *d, const u8 *report, int size)
 {
-    if (!resident_keyboard)
+    if (!resident_keyboard) {
+        trace_menu_poll(d, report, size);
         return;
+    }
     u32 now = bios_ticks();
     if (keyboard.polls) {
         keyboard.gap = bios_ticks_since(now, keyboard.poll_tick);

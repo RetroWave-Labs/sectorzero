@@ -475,6 +475,11 @@ void usb_scan(bool watch_late)
     }
 #ifdef SECTORZERO_DEBUG
     trace_usb_scan = false;
+    unsigned keyboards = 0;
+    for (unsigned i = 0; i < nd; i++)
+        if (devices[i].keyboard && devices[i].h->ready)
+            keyboards++;
+    trace_menu_scan(keyboards);
 #endif
     scanned = true;
     if (watching_ehci) {

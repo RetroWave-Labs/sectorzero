@@ -54,6 +54,9 @@ build/sectorzero.rom: boot/rom.asm tools/rom.py build/sectorzero.bin FORCE
 build/sectorzero-hotkey.rom: boot/rom.asm boot/rom-hotkey.inc tools/rom.py build/sectorzero.bin FORCE
 	$(NASM) -DROM_HOTKEY -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -DPCI_CLASS=$(PCI_CLASS) -f bin -o $@ $<
 	python3 tools/rom.py $@
+build/sectorzero-hotkey-trace.rom: boot/rom.asm boot/rom-hotkey.inc tools/rom.py build/trace/sectorzero.bin FORCE
+	$(NASM) -DROM_HOTKEY -DCORE_FILE='"build/trace/sectorzero.bin"' -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -DPCI_CLASS=$(PCI_CLASS) -f bin -o $@ $<
+	python3 tools/rom.py $@
 test: all
 	python3 tests/boot.py
 clean:

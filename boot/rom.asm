@@ -45,7 +45,10 @@ bev:
     retf
 %endif
 align 16,db 0
-core: incbin "build/sectorzero.bin"
+%ifndef CORE_FILE
+%define CORE_FILE "build/sectorzero.bin"
+%endif
+core: incbin CORE_FILE
 core_end:
 db 0                            ; space for the whole-ROM checksum
 align 512,db 0

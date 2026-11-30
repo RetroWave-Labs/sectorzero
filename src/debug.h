@@ -12,6 +12,7 @@ static inline void debug_field(const char *label, u32 value)
 }
 struct device;
 struct transfer;
+void trace_menu_scan(unsigned keyboards);
 void trace_hid_poll(const struct device *d, const u8 *report, int size);
 void trace_hid_event(char kind, u8 usage);
 void trace_typematic(unsigned queued);
