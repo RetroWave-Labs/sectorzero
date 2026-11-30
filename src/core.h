@@ -74,7 +74,12 @@ static inline u32 bios_ticks_since(u32 now, u32 previous)
     return now >= previous ? now - previous : now + 0x1800b0 - previous;
 }
 
-#ifdef SECTORZERO_DEBUG
+/* Small POST ROMs can enable just the menu keyboard trace. */
+#if defined(SECTORZERO_DEBUG) && !defined(SECTORZERO_MENU_TRACE_ONLY)
+#define SECTORZERO_FULL_TRACE
+#endif
+
+#ifdef SECTORZERO_FULL_TRACE
 #define scan_progress_begin(label) ((void)0)
 #define scan_progress_end() ((void)0)
 #else

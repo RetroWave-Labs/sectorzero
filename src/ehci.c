@@ -294,7 +294,7 @@ int ehci_transfer(struct transfer *t)
     if (t->len > 5 * 4096u - offset)
         return -1;
     u32 endpoint = t->d->addr | (t->p->ep << 8) | (2 << 12) | (1 << 14) | ((u32)t->p->packet << 16);
-#ifdef SECTORZERO_DEBUG
+#ifdef SECTORZERO_FULL_TRACE
     u16 first_frame = reg(h, FRAME_INDEX);
 #endif
     if (!(reg(h, CMD) & RUN) || (reg(h, STATUS) & HOST_ERROR)) {
@@ -344,7 +344,7 @@ int ehci_transfer(struct transfer *t)
     if (t->periodic) {
         if (!set_schedule(h, PERIODIC_ENABLE, false))
             return -1;
-#ifdef SECTORZERO_DEBUG
+#ifdef SECTORZERO_FULL_TRACE
         if (failed) {
             u32 final = td->token;
             trace_hid_result(!(final & (TD_ACTIVE | 0x7c | (0x7fff << 16))), final & 0x7c);

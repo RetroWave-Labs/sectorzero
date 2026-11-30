@@ -31,6 +31,7 @@ CASES = [
     "rom-hotkey-serial",
     "rom-hotkey-keyboard",
     "rom-hotkey-ebda",
+    "rom-hotkey-ebda-trace",
     "rom-hotkey-ebda-unchanged-count",
     "pxe",
     "pxelinux",
@@ -218,6 +219,8 @@ def entry(kind, tmp, cmdline=""):
         probe = tmp / "ebda.bin"
         disk = tmp / "ebda.img"
         flags = ["-DKEEP_MEMORY_COUNT"] if kind.endswith("unchanged-count") else []
+        if kind.endswith("-trace"):
+            flags.append("-DSECTORZERO_DEBUG")
         run("nasm", *flags, "-f", "bin", ROOT / "tests/rom-ebda.asm", "-o", probe)
         run("nasm", f'-DCORE_FILE="{probe}"', "-f", "bin", ROOT / "boot/floppy.asm", "-o", disk)
         return ["-drive", f"file={disk},format=raw,if=floppy,readonly=on", "-boot", "a", "-nic", "none"]
@@ -751,7 +754,9 @@ def main():
                         guest.send(b"0")
                     assert guest.wait(selected + b"\r\n") == b"\b"
                     if start.startswith("rom-hotkey-ebda"):
-                        guest.wait(b"POST EBDA OK")
+                        output = guest.wait(b"POST EBDA OK")
+                        if name == "rom-hotkey-ebda-trace":
+                            assert re.search(rb"INT 19h: Guard map 8000  EBDA [0-9a-f]{4}>8fc0\r\n", output), output
                         print("PASS", name, flush=True)
                         continue
                     if name == "rom-hotkey-keyboard":

@@ -255,7 +255,7 @@ int uhci_transfer(struct transfer *t)
     }
     if (!stopped && !halt(h))
         return -1;
-#ifdef SECTORZERO_DEBUG
+#ifdef SECTORZERO_FULL_TRACE
     if (t->periodic && packets == 1 && (stopped || result < 0))
         trace_hid_result(stopped && result == (int)t->len, desc[0].status & TD_ERRORS);
 #endif

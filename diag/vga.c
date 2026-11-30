@@ -5,6 +5,9 @@
    Calling BIOS video here would reuse the interrupted client's registers. */
 enum { COLS = 80 };
 static volatile u16 *page, *cell;
+extern u8 resident_keyboard;
+
+#ifdef SECTORZERO_FULL_TRACE
 static unsigned reads;
 static bool reading;
 static u16 first_error[COLS];
@@ -13,6 +16,7 @@ static bool have_registers;
 static u32 command, overlay, pci_state, async_list;
 static u8 pci_latency;
 static u16 frame_before, frame_after;
+#endif
 
 static void row(unsigned index)
 {
@@ -31,6 +35,7 @@ static void number(u32 value, unsigned digits)
         *cell++ = 0x1f00 | "0123456789abcdef"[(value >> (4 * digits)) & 15];
 }
 
+#ifdef SECTORZERO_FULL_TRACE
 static void state(const char *s)
 {
     volatile u16 *end = cell + 6;
@@ -60,6 +65,8 @@ static void show_registers(void)
         *cell++ = 0x1f20;
 }
 
+#endif
+
 static bool text_page(unsigned rows)
 {
     u8 mode = *(volatile u8 *)0x449;
@@ -70,6 +77,7 @@ static bool text_page(unsigned rows)
     return true;
 }
 
+#ifdef SECTORZERO_FULL_TRACE
 void trace_read(u8 fn, u64 lba, unsigned count, u32 dest)
 {
     static bool announced;
@@ -166,6 +174,8 @@ void trace_ehci(const char *phase, const struct transfer *t, u32 token, bool fai
     }
 }
 
+#endif
+
 /* The menu can lose input before the resident INT 16h service is installed. */
 static struct {
     unsigned polls, reports;
@@ -209,6 +219,7 @@ static void trace_menu_poll(const struct device *d, const u8 *report, int size)
     text(d->h->ready ? " RUN " : " STOP");
 }
 
+#ifdef SECTORZERO_FULL_TRACE
 /* Resident keyboard counters start at handoff. Keep a short history so a release
    report and the caller's next empty peek cannot hide a missed press. */
 static struct {
@@ -226,7 +237,6 @@ static struct {
     u8 last_repeat;
     bool changed;
 } keyboard;
-extern u8 resident_keyboard;
 
 void trace_hid_poll(const struct device *d, const u8 *report, int size)
 {
@@ -389,3 +399,11 @@ void trace_keyboard_call(u16 key, unsigned queued)
         draw_keyboard(queued);
     }
 }
+
+#else
+void trace_hid_poll(const struct device *d, const u8 *report, int size)
+{
+    if (!resident_keyboard)
+        trace_menu_poll(d, report, size);
+}
+#endif

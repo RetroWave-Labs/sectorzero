@@ -55,7 +55,7 @@ u32 deadline(unsigned ms)
 {
     return ticks() + ms * 1194;
 }
-#ifndef SECTORZERO_DEBUG
+#ifndef SECTORZERO_FULL_TRACE
 static bool spinning, scan_message;
 static unsigned spin_frame;
 static u32 next_frame;
@@ -108,7 +108,7 @@ void scan_progress_end(void)
 bool expired(u32 end)
 {
     u32 now = ticks();
-#ifndef SECTORZERO_DEBUG
+#ifndef SECTORZERO_FULL_TRACE
     animate_scan(now);
 #endif
     return (int32_t)(now - end) >= 0;
@@ -247,7 +247,7 @@ static void console_write(const char *s)
 void say(const char *s)
 {
     menu_visible = false;
-#ifndef SECTORZERO_DEBUG
+#ifndef SECTORZERO_FULL_TRACE
     if (spinning && *s) {
         if (!scan_message) {
             draw_frame(' ');

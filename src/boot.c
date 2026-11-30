@@ -142,7 +142,7 @@ static void probe_bios_mbr(const struct drive *d)
         memcpy(bios_mbr[slot].data, local_buffer, 512);
     }
 }
-#ifdef SECTORZERO_DEBUG
+#ifdef SECTORZERO_FULL_TRACE
 static void show_bios_mbr(const struct drive *d)
 {
     unsigned slot = d->id - 0x80;
@@ -694,7 +694,7 @@ void menu(void)
     else
         say("A20 unavailable. BIOS drives only.\n");
     scan_progress_end();
-#ifdef SECTORZERO_DEBUG
+#ifdef SECTORZERO_FULL_TRACE
     for (unsigned i = 0; i < drive_count; i++)
         if (drives[i].kind == BIOS_DISK)
             show_bios_mbr(&drives[i]);

@@ -18,7 +18,7 @@ static struct {
 } repeat;
 enum { DEFAULT_DELAY_MS = 500, DEFAULT_PERIOD_MS = 92 };
 static u16 repeat_delay = DEFAULT_DELAY_MS, repeat_period = DEFAULT_PERIOD_MS;
-#ifdef SECTORZERO_DEBUG
+#ifdef SECTORZERO_FULL_TRACE
 bool trace_usb_scan; /* BIOS console calls are safe during the menu scan. */
 #endif
 static u32 tag;
@@ -127,7 +127,7 @@ struct csw {
     u32 sig, tag, residue;
     u8 status;
 } PACK;
-#ifdef SECTORZERO_DEBUG
+#ifdef SECTORZERO_FULL_TRACE
 static struct {
     const char *phase;
     int received;
@@ -407,7 +407,7 @@ void usb_scan(bool watch_late)
     unsigned initial_drives = drive_count;
     if (!nh)
         say("No usable PCI USB controller\n");
-#ifdef SECTORZERO_DEBUG
+#ifdef SECTORZERO_FULL_TRACE
     trace_usb_scan = true;
 #endif
     for (unsigned pass = 0; pass < 2; pass++)
@@ -473,8 +473,10 @@ void usb_scan(bool watch_late)
             debug_puts("OHCI idle, DMA off (suspended)\n");
         }
     }
-#ifdef SECTORZERO_DEBUG
+#ifdef SECTORZERO_FULL_TRACE
     trace_usb_scan = false;
+#endif
+#ifdef SECTORZERO_DEBUG
     unsigned keyboards = 0;
     for (unsigned i = 0; i < nd; i++)
         if (devices[i].keyboard && devices[i].h->ready)
@@ -517,7 +519,7 @@ bool usb_late_attach(void)
 }
 bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
 {
-#ifdef SECTORZERO_DEBUG
+#ifdef SECTORZERO_FULL_TRACE
     read_error.phase = NULL;
 #endif
     if (n >= nd || !count || count > 65535)
@@ -705,7 +707,7 @@ static void accept_keyboard_report(struct device *d, const u8 report[8])
         repeat.device = NULL;
     if (rollover)
         return;
-#ifdef SECTORZERO_DEBUG
+#ifdef SECTORZERO_FULL_TRACE
     for (unsigned j = 0; j < COUNT(d->held); j++)
         if (d->held[j] && !held(keys, d->held[j]))
             trace_hid_event('-', d->held[j]);

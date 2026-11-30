@@ -52,4 +52,7 @@ core: incbin CORE_FILE
 core_end:
 db 0                            ; space for the whole-ROM checksum
 align 512,db 0
+%ifdef ROM_SLOT_BYTES
+    times ROM_SLOT_BYTES-($-$$) db 0
+%endif
 rom_end:

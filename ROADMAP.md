@@ -71,7 +71,7 @@ In this Award BIOS, the DMI callbacks precede the call at `E000:8602` that can g
 
 With a 16 KiB gap above the staged image, the Linutop reached the INT 19h pause and printed `Guard map 8000   EBDA 9e80>9e40`. Award moved its EBDA from physical address `0x9e800` to `0x9e400`. Only the highest 1 KiB of the gap changed. Pressing `2` started Sector Zero and passed the staged image's CRC check.
 
-The operator also confirmed the release image `linutop2-sectorzero-ebda-noipxe.rom` on the Linutop. It uses the same 16 KiB gap and the normal single-key POST prompt.
+The operator confirmed both release images on the Linutop, first `linutop2-sectorzero-ebda-noipxe.rom` and then `linutop2-ipxe-sectorzero-ebda.rom` with iPXE for the RTL8139. Both use the same Sector Zero module with the 16 KiB gap and the normal single-key POST prompt.
 
 On the Linutop 2, before the keyboard repeat fix, the operator timed `geode.krn` (11,502,080 bytes) from Syslinux's loading message to the start of kernel decompression.
 

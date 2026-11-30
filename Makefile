@@ -7,14 +7,17 @@ PCI_DEVICE ?= 0x1111
 PCI_CLASS ?= 0x020000
 OBJECTS = $(patsubst src/%.c,build/%.o,$(wildcard src/*.c))
 TRACE_OBJECTS = $(patsubst build/%.o,build/trace/%.o,$(OBJECTS)) build/trace/vga.o
+MENU_TRACE_OBJECTS = $(patsubst build/%.o,build/menu-trace/%.o,$(OBJECTS)) build/menu-trace/vga.o
+
+HOTKEY_SOURCES = boot/rom.asm boot/rom-hotkey.inc boot/rom-console.inc
 
 .PHONY: all test clean FORCE
 all: build/sectorzero.lkrn build/sectorzero.pxe build/sectorzero.img build/sectorzero.iso build/sectorzero.rom
 
 build:
 	mkdir -p $@
-build/boot.o build/trace/boot.o: private override CPPFLAGS += -DSECTORZERO_VERSION='"$(file <VERSION)"'
-build/boot.o build/trace/boot.o: VERSION
+build/boot.o build/trace/boot.o build/menu-trace/boot.o: private override CPPFLAGS += -DSECTORZERO_VERSION='"$(file <VERSION)"'
+build/boot.o build/trace/boot.o build/menu-trace/boot.o: VERSION
 build/%.o: src/%.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 build/entry.o: src/entry.asm | build
@@ -27,15 +30,21 @@ build/sectorzero.lkrn: boot/linux.asm build/sectorzero.bin
 	$(NASM) -f bin -o $@ $<
 build/sectorzero-usb11.lkrn: boot/linux.asm build/sectorzero.bin
 	$(NASM) -DUSB11_ONLY -f bin -o $@ $<
-build/trace:
+build/trace build/menu-trace:
 	mkdir -p $@
 build/trace/%.o: src/%.c | build/trace
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DSECTORZERO_DEBUG -c -o $@ $<
+build/menu-trace/%.o: src/%.c | build/menu-trace
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DSECTORZERO_DEBUG -DSECTORZERO_MENU_TRACE_ONLY -c -o $@ $<
 build/trace/vga.o: diag/vga.c | build/trace
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DSECTORZERO_DEBUG -Isrc -c -o $@ $<
+build/menu-trace/vga.o: diag/vga.c | build/menu-trace
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DSECTORZERO_DEBUG -DSECTORZERO_MENU_TRACE_ONLY -Isrc -c -o $@ $<
 build/trace/sectorzero.elf: build/entry.o $(TRACE_OBJECTS) core.ld
 	$(LD) -m elf_i386 -static --no-relax -z noexecstack -T core.ld -o $@ $(filter %.o,$^)
-build/trace/sectorzero.bin: build/trace/sectorzero.elf
+build/menu-trace/sectorzero.elf: build/entry.o $(MENU_TRACE_OBJECTS) core.ld
+	$(LD) -m elf_i386 -static --no-relax -z noexecstack -T core.ld -o $@ $(filter %.o,$^)
+build/%/sectorzero.bin: build/%/sectorzero.elf
 	objcopy -O binary $< $@
 build/sectorzero-trace.lkrn: boot/linux.asm build/trace/sectorzero.bin
 	$(NASM) -DCORE_FILE='"build/trace/sectorzero.bin"' -f bin -o $@ $<
@@ -51,14 +60,17 @@ build/sectorzero.iso: build/cd/boot.img
 build/sectorzero.rom: boot/rom.asm tools/rom.py build/sectorzero.bin FORCE
 	$(NASM) -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -DPCI_CLASS=$(PCI_CLASS) -f bin -o $@ $<
 	python3 tools/rom.py $@
-build/sectorzero-hotkey.rom: boot/rom.asm boot/rom-hotkey.inc tools/rom.py build/sectorzero.bin FORCE
+build/sectorzero-hotkey.rom: $(HOTKEY_SOURCES) tools/rom.py build/sectorzero.bin FORCE
 	$(NASM) -DROM_HOTKEY -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -DPCI_CLASS=$(PCI_CLASS) -f bin -o $@ $<
 	python3 tools/rom.py $@
-build/sectorzero-hotkey-trace.rom: boot/rom.asm boot/rom-hotkey.inc tools/rom.py build/trace/sectorzero.bin FORCE
-	$(NASM) -DROM_HOTKEY -DCORE_FILE='"build/trace/sectorzero.bin"' -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -DPCI_CLASS=$(PCI_CLASS) -f bin -o $@ $<
+build/sectorzero-hotkey-trace.rom: $(HOTKEY_SOURCES) diag/rom-post.inc tools/rom.py build/trace/sectorzero.bin FORCE
+	$(NASM) -DROM_HOTKEY -DSECTORZERO_DEBUG -DCORE_FILE='"build/trace/sectorzero.bin"' -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -DPCI_CLASS=$(PCI_CLASS) -f bin -o $@ $<
+	python3 tools/rom.py $@
+build/sectorzero-hotkey-menu32.rom: $(HOTKEY_SOURCES) diag/rom-post.inc tools/rom.py build/menu-trace/sectorzero.bin FORCE
+	$(NASM) -DROM_HOTKEY -DSECTORZERO_DEBUG -DROM_SLOT_BYTES=32768 -DCORE_FILE='"build/menu-trace/sectorzero.bin"' -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -DPCI_CLASS=$(PCI_CLASS) -f bin -o $@ $<
 	python3 tools/rom.py $@
 test: all
 	python3 tests/boot.py
 clean:
 	$(RM) -r build
--include $(OBJECTS:.o=.d) $(wildcard build/trace/*.d)
+-include $(OBJECTS:.o=.d) $(wildcard build/trace/*.d build/menu-trace/*.d)
