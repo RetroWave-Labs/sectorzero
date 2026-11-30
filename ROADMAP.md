@@ -55,6 +55,24 @@ Ship a PXELINUX-compatible `LINUX` image, a direct PXE network bootstrap program
 
 On 2026-11-27 the operator booted the emulated USB CD-ROM through Sector Zero on the ALIX 2D3 with Classic MacOS disabled. Optical boot and USB keyboard input also worked on the Advantech PCM-5825F, Linutop 2 and ECS K7S5A (Athlon XP). On the PCM-5825F, direct USB CD-ROM boot through the board's BIOS required Classic MacOS to be enabled.
 
+On 2026-11-30 the operator booted FreeDOS on the Linutop 2 from the USBODE Circle through Sector Zero (`97df94c`). The `SZ_FD288` ISO uses El Torito 2.88 MB floppy emulation and reads its success message from the last cylinder. RenkuOS build 00105 reached its own bootloader on the same board and reported a page fault.
+
+On the same board, Award printed `Have Option ROM can not be invoke` for `1022:2095` with iPXE and the 64 KiB Sector Zero trace ROM installed. Removing iPXE let POST advance with the identical trace ROM. The display then stayed on the PCI device table and DMI message with part of the volume label repeatedly redrawn. In the unpacked `ADA07LT.BIN`, offset `0xb064` rounds the option ROM header size up to 4 KiB pages. The allocator at `0xbc18` searches for contiguous shadow pages. Its carry return takes the branch at `0xb985` to the warning before the BIOS calls the ROM initialization entry. The release ROM occupies 32 KiB both before and after the floppy emulation change.
+
+The operator also reproduced the hang on the Linutop 2 with the 32 KiB release ROM from `97df94c`, iPXE removed, and only the USB keyboard connected. Replacing just the Sector Zero module with its parent `707b9ab` restored operation on the board. The parent also worked with 780 bytes of padding, matching the newer ROM's 29 KiB POST allocation and 128 KiB resident allocation.
+
+The `97df94c` option ROM still hung with the real-mode stack pointer set back to `0x0fd0` at both sites. Compared with the failing release, only the two immediate operands and the option ROM checksum changed.
+
+With the VGA stage probe, the operator saw a brief blue indication and then the Award PCI listing and `Verifying DMI Pool Data`. Ctrl+Alt+Delete rebooted the machine. The operator reported that the monitor went black during the display transition, obscuring the marker. The stage letter and the timeout with no key pressed have not been observed on the board.
+
+With the two-pause probe, the Linutop showed `SZ:P` and waited for `1` after accepting `0`. The operator saw `Boot menu selected!` before the DMI screen. Pressing `2` there produced no visible response. The second pause is in the tail of the staged RAM image, so this observation leaves entry into the INT 19h stub unconfirmed.
+
+In this Award BIOS, the DMI callbacks precede the call at `E000:8602` that can grow the EBDA. The routine at `1000:2820` chooses its copy destination from the old EBDA segment in `0040:000E`. Sector Zero reserves its POST copy by reducing the conventional memory count in `0040:0013`. The later boot interrupt is at `F000:325C`.
+
+With a 16 KiB gap above the staged image, the Linutop reached the INT 19h pause and printed `Guard map 8000   EBDA 9e80>9e40`. Award moved its EBDA from physical address `0x9e800` to `0x9e400`. Only the highest 1 KiB of the gap changed. Pressing `2` started Sector Zero and passed the staged image's CRC check.
+
+The operator also confirmed the release image `linutop2-sectorzero-ebda-noipxe.rom` on the Linutop. It uses the same 16 KiB gap and the normal single-key POST prompt.
+
 On the Linutop 2, before the keyboard repeat fix, the operator timed `geode.krn` (11,502,080 bytes) from Syslinux's loading message to the start of kernel decompression.
 
 | Boot path | Kingston USB stick | USBODE Circle CD-ROM |

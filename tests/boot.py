@@ -30,6 +30,8 @@ CASES = [
     "rom-hotkey-timeout",
     "rom-hotkey-serial",
     "rom-hotkey-keyboard",
+    "rom-hotkey-ebda",
+    "rom-hotkey-ebda-unchanged-count",
     "pxe",
     "pxelinux",
     "lpxelinux-reboot",
@@ -212,6 +214,13 @@ def entry(kind, tmp, cmdline=""):
             "-f", "bin", ROOT / "boot/rom.asm", "-o", rom)
         run("python3", ROOT / "tools/rom.py", rom)
         return ["-netdev", "user,id=n,restrict=on", "-device", f"e1000,netdev=n,romfile={rom}"]
+    if kind.startswith("rom-hotkey-ebda"):
+        probe = tmp / "ebda.bin"
+        disk = tmp / "ebda.img"
+        flags = ["-DKEEP_MEMORY_COUNT"] if kind.endswith("unchanged-count") else []
+        run("nasm", *flags, "-f", "bin", ROOT / "tests/rom-ebda.asm", "-o", probe)
+        run("nasm", f'-DCORE_FILE="{probe}"', "-f", "bin", ROOT / "boot/floppy.asm", "-o", disk)
+        return ["-drive", f"file={disk},format=raw,if=floppy,readonly=on", "-boot", "a", "-nic", "none"]
     if kind in ("pxelinux", "lpxelinux-reboot"):
         tftp = tmp / "tftp"
         tftp.mkdir(exist_ok=True)
@@ -465,7 +474,7 @@ def main():
                 name if name in {"floppy", "cd", "rom", "pxe", "pxelinux", "lpxelinux-reboot"} else "linux"
             )
             if name.startswith("rom-hotkey-"):
-                start = "rom-hotkey"
+                start = name if name.startswith("rom-hotkey-ebda") else "rom-hotkey"
             if name == "local" or start == "rom-hotkey":
                 media = ["-drive", f"file={disk},format=raw,if=ide"]
                 target = b"BIOS: Disk"
@@ -720,7 +729,7 @@ def main():
                 serial_index=1 if name == "serial-append" else 0,
             )
             try:
-                if start == "rom-hotkey":
+                if start.startswith("rom-hotkey"):
                     prompt = b"Press 0 for boot menu: "
                     selected = b"Boot menu selected!"
                     guest.wait(prompt + b"2")
@@ -741,6 +750,10 @@ def main():
                     else:
                         guest.send(b"0")
                     assert guest.wait(selected + b"\r\n") == b"\b"
+                    if start.startswith("rom-hotkey-ebda"):
+                        guest.wait(b"POST EBDA OK")
+                        print("PASS", name, flush=True)
+                        continue
                     if name == "rom-hotkey-keyboard":
                         guest.command("pmemsave", val=0xb8000, size=80 * 25 * 2, filename=str(screen))
                         assert prompt + selected in screen.read_bytes()[::2]

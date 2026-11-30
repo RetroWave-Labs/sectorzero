@@ -257,11 +257,23 @@ boot_hook.run:
     shr bx,6
     cmp [0x413],bx
     jne .enter
-    add word [0x413],hook_kib
+    ; A BIOS can also move the EBDA without adjusting the memory count.
+    ; Reclaim only the part of our reservation still below its new start.
+    mov ax,[0x40e]
+    shr ax,6
+    sub ax,bx
+    cmp ax,hook_kib
+    jbe .reclaim
+    mov ax,hook_kib
+.reclaim:
+    add [0x413],ax
 .enter:
     push word [cs:core_seg-boot_hook]
     push word 0
     retf
 hook_end:
 hook_paragraphs equ (hook_end-boot_hook+15)/16
-hook_kib equ (16*hook_paragraphs+core_end-core+1023)/1024
+; Award can grow its EBDA down from the old address after option ROM INIT.
+; Keep the top of our POST reservation empty until the INT 19h handoff.
+ebda_guard_kib equ 16
+hook_kib equ (16*hook_paragraphs+core_end-core+1023)/1024 + ebda_guard_kib
