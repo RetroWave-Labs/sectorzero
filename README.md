@@ -9,17 +9,22 @@ A USB boot keyboard, either directly attached or connected through a hub, remain
 ## Build and run
 
 Build on Linux with GNU Make, GCC with 32-bit code generation, GNU binutils, NASM, Python 3, and xorriso.
+To try USB boot in QEMU, assemble the included two-sector test disk and attach it to an emulated EHCI controller:
 
 ```sh
 make
+nasm -f bin tests/record.asm -o build/test-stick.img
+truncate -s 2M build/test-stick.img
 qemu-system-i386 -machine pc,i8042=off -vga none -display none \
   -monitor none -serial stdio -kernel build/sectorzero.lkrn \
   -device usb-ehci,id=hc \
-  -drive if=none,id=stick,format=raw,file=stick.img,readonly=on \
+  -drive if=none,id=stick,format=raw,file=build/test-stick.img,readonly=on \
   -device usb-storage,bus=hc.0,port=1,drive=stick
 ```
 
-Use a bootable disk image for `stick.img`. Arrow keys move the selection in place on VGA and ANSI serial terminals such as GNU Screen. Enter boots the selected drive. Menus with more than 20 drives show them in groups as you navigate. Digits 1–9 select the corresponding menu row. On a disk, P cycles through the four primary MBR partition slots and back to the whole disk. R rescans USB ports and media. If a scan finds no USB boot drive, the menu watches eligible EHCI ports for three seconds. A device detected on two consecutive polls triggers one automatic rescan and preserves the current selection. Press X in the menu to reboot immediately from either console.
+Select the USB disk and press Enter. Its boot sector reads the second sector through INT 13h and prints `PAYLOAD READ OK` on COM1. To try your own bootable image, change the `file=` argument.
+
+Arrow keys move the selection in place on VGA and ANSI serial terminals such as GNU Screen. Enter boots the selected drive. Menus with more than 20 drives show them in groups as you navigate. Digits 1–9 select the corresponding menu row. On a disk, P cycles through the four primary MBR partition slots and back to the whole disk. R rescans USB ports and media. If a scan finds no USB boot drive, the menu watches eligible EHCI ports for three seconds. A device detected on two consecutive polls triggers one automatic rescan and preserves the current selection. Press X in the menu to reboot immediately from either console.
 
 | Build output | How to use it |
 | --- | --- |
