@@ -12,6 +12,13 @@ org 0x7c00
 cd_success: db "ISOLINUX PAYLOAD OK",13,10,0
 %endif
     mov [drive],dl
+%ifdef A20_TEST
+    mov ax,0x2400                ; DOS may return to BIOS services with A20 off
+    int 0x15
+    jc fail
+    call check_a20_off
+    mov dl,[drive]
+%endif
 %ifdef ALIAS_DRIVE
     cmp dl,ALIAS_DRIVE
     jne fail
@@ -68,6 +75,9 @@ cd_success: db "ISOLINUX PAYLOAD OK",13,10,0
     mov ah,0x42
     int 0x13
     jc fail
+%endif
+%ifdef A20_TEST
+    call check_a20_off
 %endif
     cmp dword [0x7000],"DATA"
     jne fail
@@ -152,6 +162,21 @@ print:
     jmp print
 .halt: hlt
     jmp .halt
+%ifdef A20_TEST
+check_a20_off:
+    push es
+    mov ax,0xffff
+    mov es,ax
+    mov ax,[0x600]
+    mov cx,[es:0x610]
+    not cx
+    mov [0x600],cx
+    cmp [es:0x610],cx
+    mov [0x600],ax
+    pop es
+    jne fail
+    ret
+%endif
 success: db "PAYLOAD READ OK",13,10,0
 failure: db "PAYLOAD READ FAILED",13,10,0
 drive: db 0

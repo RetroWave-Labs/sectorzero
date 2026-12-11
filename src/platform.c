@@ -130,18 +130,34 @@ static bool a20_enabled(void)
     a20_probe = original;
     return enabled;
 }
-bool enable_a20(void)
+static void bios_a20(bool enable)
+{
+    struct regs caller = regs;
+    regs.a = 0x2400 + enable;
+    bios(0x15);
+    regs = caller;
+}
+
+enum a20_state enable_a20(void)
 {
     if (a20_enabled())
-        return true;
+        return A20_ENABLED;
     u8 gate = inb(0x92);
-    if (gate != 0xff)
+    if (gate != 0xff && !(gate & 2)) {
         outb(0x92, (gate & ~1u) | 2);
-    if (a20_enabled())
-        return true;
-    regs.a = 0x2401;
-    bios(0x15);
-    return a20_enabled();
+        if (a20_enabled())
+            return A20_PORT92;
+        outb(0x92, gate & ~1u);
+    }
+    bios_a20(true);
+    return a20_enabled() ? A20_BIOS : A20_UNAVAILABLE;
+}
+void restore_a20(enum a20_state state)
+{
+    if (state == A20_PORT92)
+        outb(0x92, inb(0x92) & ~3u);
+    else if (state == A20_BIOS)
+        bios_a20(false);
 }
 static void put_serial(char c)
 {

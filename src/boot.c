@@ -307,8 +307,13 @@ static bool resident_read(u64 lba, unsigned n, void *p, bool floppy)
         trace_result("RANGE", true);
         return false;
     }
+    /* DOS can disable A20 between reads. Native USB may need MMIO with
+       address bit 20 set, and RAM images may live above conventional memory. */
+    enum a20_state gate = selected.kind == BIOS_CD ? A20_ENABLED : enable_a20();
     bool ok;
-    if (floppy) {
+    if (gate == A20_UNAVAILABLE)
+        ok = false;
+    else if (floppy) {
         /* A local CD uses the shared BIOS register frame for its EDD reads. */
         struct regs caller = regs;
         ok = read_floppy(lba, n, p);
@@ -316,6 +321,7 @@ static bool resident_read(u64 lba, unsigned n, void *p, bool floppy)
     } else {
         ok = read_blocks(&selected, lba, n, p);
     }
+    restore_a20(gate);
     trace_result(ok ? "DONE" : "ERROR", !ok);
     return ok;
 }

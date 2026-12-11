@@ -81,6 +81,7 @@ CASES = [
     "local-int16",
     "uhci-buffered-int16",
     "resident",
+    "ohci-a20",
     "bios-usb",
     "bios-usb-second",
     "bios-usb-ambiguous",
@@ -788,6 +789,12 @@ def main():
                 shutil.copyfile(disk, ide)
                 media += ["-drive", f"file={ide},format=raw,if=ide",
                           "-device", "usb-kbd,bus=hc.0,port=3"]
+            if name == "ohci-a20":
+                floppy_dos = tmp / "a20.img"
+                run("nasm", "-DA20_TEST", "-f", "bin", ROOT / "tests/record.asm", "-o", floppy_dos)
+                with floppy_dos.open("ab") as f:
+                    f.truncate(2 << 20)
+                media, target = usb_args("ohci", floppy_dos), b"USB : "
             if name in ("resident", "disk-trace"):
                 virtual = tmp / "resident.img"
                 run(
@@ -887,7 +894,7 @@ def main():
                 tmp,
                 vga=(name.startswith("keyboard-") or syslinux_keyboard
                      or name in ("disk-trace", "scan-progress", "usb-names", "serial-menu", "rom-hotkey-keyboard")),
-                ps2=name in ("keyboard-bios", "hid-actions-i8042", "rom-hotkey-keyboard"),
+                ps2=name in ("ohci-a20", "keyboard-bios", "hid-actions-i8042", "rom-hotkey-keyboard"),
                 reboot=hid_actions or network_reboot or name == "serial-reboot",
                 serial_index=1 if name == "serial-append" else 0,
             )
