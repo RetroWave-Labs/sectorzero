@@ -412,7 +412,7 @@ int ohci_transfer(struct transfer *t)
     if (!t->periodic)
         wr(h, COMMAND, control ? 2 : 4);
 
-    u32 end = deadline(t->periodic ? 12 : 1000);
+    u32 end = deadline(t->timeout_ms);
     u32 head;
     do {
         head = q->ed.head;

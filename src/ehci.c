@@ -348,7 +348,7 @@ int ehci_transfer(struct transfer *t)
     if (t->periodic && !set_schedule(h, PERIODIC_ENABLE, true))
         return -1;
     trace_ehci("WAIT", t, td->token, false, first_frame, qh->token);
-    u32 end = deadline(t->periodic ? 12 : 1000);
+    u32 end = deadline(t->timeout_ms);
     while ((td->token & TD_ACTIVE) && !expired(end)) {
     }
     u32 token = td->token;

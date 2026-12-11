@@ -234,7 +234,7 @@ int uhci_transfer(struct transfer *t)
         return -1;
     s->work.element = phys(desc);
     run(h);
-    u32 end = deadline(t->periodic ? 12 : 1000);
+    u32 end = deadline(t->timeout_ms);
     int result = 0;
     bool stopped = false;
     for (unsigned i = 0; i < packets; i++) {

@@ -33,8 +33,9 @@ struct cdstatus {
 } PACK;
 static struct cdstatus cd;
 /* El Torito media types 1..3 all have 80 cylinders and two heads. */
-static const u8 floppy_spt[] = {0, 15, 18, 36};
-static const u8 floppy_bios_type[] = {0, 2, 4, 5};
+static const u8 floppy_spt[] = {0, 15, 18, 36, 9};
+static const u8 floppy_bios_type[] = {0, 2, 4, 5, 3};
+static u8 diskette_format;
 static u8 floppy_params[] = {0xaf, 2, 37, 2, 0, 0x1b, 0xff, 0x54, 0xf6, 15, 8};
 static u8 saved_floppy_equipment;
 static u8 sector[2048] ALIGN(16);
@@ -204,7 +205,7 @@ bool read_blocks(const struct drive *d, u32 lba, unsigned n, void *out)
         memcpy(out, (void *)(ram_start + 512 * lba), 512 * n);
         return true;
     }
-    if (d->kind == USB_DISK || d->kind == USB_CD)
+    if (usb_drive(d->kind))
         return usb_read(d->id, lba, n, out);
     for (unsigned i = 0; i < n; i++)
         if (!local_read(d, lba + i, (u8 *)out + i * d->block))
@@ -313,7 +314,7 @@ static bool resident_read(u64 lba, unsigned n, void *p, bool floppy)
     bool ok;
     if (gate == A20_UNAVAILABLE)
         ok = false;
-    else if (floppy) {
+    else if (floppy && selected.kind != USB_FLOPPY) {
         /* A local CD uses the shared BIOS register frame for its EDD reads. */
         struct regs caller = regs;
         ok = read_floppy(lba, n, p);
@@ -332,7 +333,7 @@ void service(void)
     void *ds_si = farptr(regs.ds, regs.si);
     u8 *buf = farptr(regs.es, regs.b);
     unsigned cyl = floppy ? 79 : cylinders() - 1;
-    unsigned heads = floppy ? 2 : 255, spt = floppy ? cd.sectors_per_track : 63;
+    unsigned heads = floppy ? 2 : 255, spt = floppy ? floppy_spt[diskette_format] : 63;
     switch (fn) {
     case 0:
     case 0x10:
@@ -355,7 +356,7 @@ void service(void)
         regs.c = ((cyl & 255) << 8) | ((cyl >> 2) & 0xc0) | spt;
         regs.d = ((heads - 1) << 8) | (floppy ? floppy_count : *(volatile u8 *)0x475);
         if (floppy) {
-            regs.b = floppy_bios_type[cd.media];
+            regs.b = floppy_bios_type[diskette_format];
             regs.es = phys(floppy_params) >> 4;
             regs.di = phys(floppy_params) & 15;
         }
@@ -416,7 +417,7 @@ void service(void)
     case 0x4b:
         if ((selected.kind == USB_CD || selected.kind == BIOS_CD) && (u8)regs.a == 1) {
             memcpy(ds_si, &cd, sizeof cd);
-        } else if (floppy_count && (u8)regs.a == 0) {
+        } else if (floppy_count && selected.kind != USB_FLOPPY && (u8)regs.a == 0) {
             memcpy(ds_si, &cd, sizeof cd);
             volatile u8 *equipment = (void *)0x410;
             *equipment = (*equipment & ~0xc1) | saved_floppy_equipment;
@@ -511,7 +512,7 @@ static const char *optical_boot(const struct drive *d, struct boot_error *error)
         }
         if (!x86 || e[0] != 0x88)
             continue;
-        if (e[1] >= COUNT(floppy_spt)) {
+        if (e[1] > 3) {
             reason = e[1] == 4 ? "hard disk emulation unsupported" : "unsupported El Torito media type";
             continue;
         }
@@ -554,10 +555,21 @@ static const char *boot(unsigned index, int part, struct boot_error *error)
     selected = drives[index];
     jump_si = 0;
     bool optical = selected.kind == USB_CD || selected.kind == BIOS_CD;
+    diskette_format = 0;
     if (optical) {
         const char *reason = optical_boot(&selected, error);
         if (reason)
             return reason;
+        diskette_format = cd.media;
+    } else if (selected.kind == USB_FLOPPY) {
+        for (unsigned i = 1; i < COUNT(floppy_spt); i++)
+            if (selected.blocks == 160u * floppy_spt[i])
+                diskette_format = i;
+        if (!diskette_format)
+            return "unsupported USB floppy geometry.";
+        jump_address = 0x7c00;
+        if (!read_blocks(&selected, 0, 1, (void *)jump_address))
+            return "could not read USB floppy boot sector.";
     } else if (selected.kind == BIOS_FLOPPY) {
         /* A floppy bootstrap needs only C/H/S 0/0/1. Read directly into a
            DMA-safe buffer and allow old diskettes without an MBR signature. */
@@ -596,7 +608,7 @@ static const char *boot(unsigned index, int part, struct boot_error *error)
         memcpy((void *)jump_address, sector, 512);
     }
     say("Boot image read. Starting bootloader.\n");
-    resident_keyboard = usb_finish(selected.kind == USB_DISK || selected.kind == USB_CD ? selected.id : -1);
+    resident_keyboard = usb_finish(usb_drive(selected.kind) ? selected.id : -1);
     if (selected.kind == USB_DISK || selected.kind == USB_CD || selected.kind == RAM_DISK) {
         bool replace = drives[index].kind == BIOS_DISK;
         virtual_id = boot_drive = replace ? drives[index].id : (optical ? 0xe0 : 0x80);
@@ -615,24 +627,23 @@ static const char *boot(unsigned index, int part, struct boot_error *error)
             virtual_id = boot_drive;
         }
     }
-    if (optical) {
-        if (cd.media) {
-            volatile u8 *equipment = (void *)0x410;
-            saved_floppy_equipment = *equipment & 0xc1;
-            /* Bits 7:6 hold the floppy count minus one when bit 0 is set. */
-            floppy_count = 1;
-            if (saved_floppy_equipment & 1) {
-                floppy_count = (saved_floppy_equipment >> 6) + 1;
-                if (floppy_count == 1)
-                    floppy_count = 2;
-            }
-            *equipment = (*equipment & ~0xc1) | ((floppy_count - 1) << 6) | 1;
-            floppy_params[4] = cd.sectors_per_track;
-            boot_drive = 0;
+    if (diskette_format) {
+        volatile u8 *equipment = (void *)0x410;
+        saved_floppy_equipment = *equipment & 0xc1;
+        /* Bits 7:6 hold the floppy count minus one when bit 0 is set. */
+        floppy_count = 1;
+        if (saved_floppy_equipment & 1) {
+            floppy_count = (saved_floppy_equipment >> 6) + 1;
+            if (floppy_count == 1)
+                floppy_count = 2;
         }
-        cd.drive = boot_drive;
+        *equipment = (*equipment & ~0xc1) | ((floppy_count - 1) << 6) | 1;
+        floppy_params[4] = floppy_spt[diskette_format];
+        boot_drive = 0;
     }
-    if (virtual_id || resident_keyboard || swap_floppies)
+    if (optical)
+        cd.drive = boot_drive;
+    if (virtual_id || floppy_count || resident_keyboard || swap_floppies)
         bios(0xf0);
     bios(0xf1);
     return "bootloader handoff returned.";
@@ -653,7 +664,10 @@ static void show_drive(unsigned i, bool selected, int part)
     switch (d->kind) {
     case USB_DISK:
     case USB_CD:
+    case USB_FLOPPY:
         say("USB : ");
+        if (d->kind == USB_FLOPPY)
+            say("Floppy ");
         usb_menu_label(d->id, d->kind == USB_CD);
         break;
     case RAM_DISK:
@@ -797,7 +811,7 @@ void menu(void)
             part = -1;
         } else if ((c == 's' || c == 'S') && drives[pos].kind == BIOS_FLOPPY && drives[pos].id == 1)
             boot_b_as_b = !boot_b_as_b;
-        else if ((c == 'p' || c == 'P') && drives[pos].block == 512)
+        else if ((c == 'p' || c == 'P') && drives[pos].block == 512 && drives[pos].kind != USB_FLOPPY)
             part = part == 3 ? -1 : part + 1;
         else if (c == '\r' || c == '\n') {
             struct boot_error error = {0};

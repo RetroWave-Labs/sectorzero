@@ -208,6 +208,8 @@ install:
     cmp byte [swap_floppies],0
     jne .disk
     mov bx,disk_interrupt
+    cmp byte [floppy_count],0
+    jne .disk
     cmp byte [virtual_id],0
     je .keyboard
 .disk:
@@ -253,11 +255,13 @@ disk_interrupt:
     cmp byte [cs:service_kind],0 ; an EDD read for the backing CD calls the firmware
     jne .chain
     test dl,dl
-    jz .dispatch                 ; A: is the image inside the CD
+    jz .dispatch                 ; A: is the selected USB floppy or CD image
     cmp dl,1
     je .floppy
     cmp dl,0x7f                  ; El Torito status/termination wildcard
     jne .check_disk
+    cmp byte [cs:virtual_id],0   ; a standalone USB floppy has no backing CD
+    je .chain
     cmp ah,0x4b
     je .dispatch
     jmp short .chain
@@ -558,6 +562,8 @@ launch:
     cmp byte [resident_keyboard],0
     jne .memory_ready
     cmp byte [virtual_id],0
+    jne .memory_ready
+    cmp byte [floppy_count],0
     jne .memory_ready
     cmp byte [swap_floppies],0
     jne .memory_ready

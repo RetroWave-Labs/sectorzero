@@ -73,7 +73,9 @@ static int transfer(struct device *d, struct pipe *p, unsigned token, void *buf,
 {
     if (!d->h->ready || !p->packet)
         return -1;
-    struct transfer t = {d, p, buf, len, token, periodic};
+    /* The disk may need to spin up or seek before data or CBI status arrives. */
+    unsigned timeout = d->cbi_status.packet && p != &d->key ? 5000 : periodic ? 12 : 1000;
+    struct transfer t = {d, p, buf, len, token, timeout, periodic};
     int n;
     switch (d->h->type) {
     case EHCI:
@@ -174,10 +176,19 @@ static int scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsig
     struct cbw cb = {.sig = 0x43425355, .tag = ++tag, .len = len, .flags = 0x80, .cdb_len = d->atapi ? 12 : clen};
     struct csw cs = {0};
     memcpy(cb.cmd, cmd, clen);
-    int got = transfer(d, &d->out, OUT, &cb, sizeof cb, false);
-    if (got != sizeof cb) {
-        trace_read_failure(cmd[0], "command", sizeof cb, got, &cs);
-        goto recover;
+    bool cbi = d->cbi_status.packet != 0;
+    int got;
+    if (cbi) {
+        /* UFI submits a padded 12-byte command with ADSC. A stalled ADSC
+           rejects this command before there is a data or status phase. */
+        if (control(d, 0x21, 0, 0, d->iface, cb.cmd, 12) != 12)
+            return -1;
+    } else {
+        got = transfer(d, &d->out, OUT, &cb, sizeof cb, false);
+        if (got != sizeof cb) {
+            trace_read_failure(cmd[0], "command", sizeof cb, got, &cs);
+            goto recover;
+        }
     }
     unsigned pos = 0;
     while (pos < len) {
@@ -194,6 +205,17 @@ static int scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsig
         if ((unsigned)got < part)
             break;
     }
+    if (cbi) {
+        u8 sense[2];
+        got = transfer(d, &d->cbi_status, IN, sense, sizeof sense, true);
+        if (got != sizeof sense)
+            goto recover;
+        /* UFI returns ASC/ASCQ. INQUIRY and REQUEST SENSE leave the
+           previous command's sense active. */
+        if (sense[0] && cmd[0] != 0x12 && cmd[0] != 3)
+            return -1;
+        return pos == len || cmd[0] == 3 ? (int)pos : -1;
+    }
     got = transfer(d, &d->in, IN, &cs, sizeof cs, false);
     if (got != sizeof cs || cs.sig != 0x53425355 || cs.tag != cb.tag || cs.status > 1) {
         trace_read_failure(cmd[0], "status", sizeof cs, got, &cs);
@@ -204,7 +226,15 @@ static int scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsig
     trace_read_failure(cmd[0], "result", len, pos, &cs);
     return -1;
 recover:
-    control(d, 0x21, 0xff, 0, d->iface, 0, 0);
+    if (cbi) {
+        memset(cb.cmd, 0xff, 12);
+        cb.cmd[0] = 0x1d;
+        cb.cmd[1] = 4;
+        control(d, 0x21, 0, 0, d->iface, cb.cmd, 12);
+        control(d, 2, 1, 0, 128 | d->cbi_status.ep, 0, 0);
+        d->cbi_status.toggle = 0;
+    } else
+        control(d, 0x21, 0xff, 0, d->iface, 0, 0);
     control(d, 2, 1, 0, 128 | d->in.ep, 0, 0);
     control(d, 2, 1, 0, d->out.ep, 0, 0);
     d->in.toggle = d->out.toggle = 0;
@@ -280,11 +310,16 @@ static bool storage_issue(struct device *d, const char *reason)
     return false;
 }
 
+static int request_sense(struct device *d, u8 sense[18])
+{
+    const u8 cmd[6] = {3, 0, 0, 0, 18, 0};
+    return scsi(d, cmd, sizeof cmd, sense, 18);
+}
+
 static const char *capacity_error(struct device *d)
 {
     u8 sense[18];
-    const u8 cmd[6] = {3, 0, 0, 0, sizeof sense, 0};
-    int n = scsi(d, cmd, sizeof cmd, sense, sizeof sense);
+    int n = request_sense(d, sense);
     if (n >= 4) {
         u8 format = sense[0] & 0x7f;
         unsigned key, asc;
@@ -304,7 +339,7 @@ static const char *capacity_error(struct device *d)
 static bool publish(struct device *d)
 {
     for (unsigned i = 0; i < drive_count; i++)
-        if ((drives[i].kind == USB_DISK || drives[i].kind == USB_CD) && drives[i].id == (unsigned)(d - devices))
+        if (usb_drive(drives[i].kind) && drives[i].id == (unsigned)(d - devices))
             return true;
     u8 cmd[10] = {0x12, 0, 0, 0, 36}, info[36];
     if (scsi(d, cmd, 6, info, sizeof info) < 0) {
@@ -338,8 +373,10 @@ static bool publish(struct device *d)
             if (drive_count == COUNT(drives))
                 return false;
             format_storage_name(d->storage_name, info);
-            drives[drive_count++] =
-                (struct drive){type == 5 ? USB_CD : USB_DISK, d - devices, size, (u64)last + 1, false};
+            drives[drive_count++] = (struct drive){type == 5              ? USB_CD
+                                                   : d->cbi_status.packet ? USB_FLOPPY
+                                                                          : USB_DISK,
+                                                   d - devices, size, (u64)last + 1, false};
             if (type == 5)
                 probe_cd_volume(&drives[drive_count - 1], d->storage_name);
             return true;
@@ -369,6 +406,7 @@ static bool enumerate(struct device *d)
     if (size < 9 || size > sizeof config || control(d, 0x80, 6, 0x200, 0, config, size) != (int)size)
         return false;
     u8 cfg = config[5], role = 0, key_interval = 0;
+    bool found_storage = false, cbi = false;
     for (unsigned i = 0; i + 2 <= size;) {
         u8 *p = config + i;
         if (p[0] < 2 || i + p[0] > size)
@@ -381,10 +419,16 @@ static bool enumerate(struct device *d)
             role = 0;
             if (!p[3] && p[5] == 9)
                 d->hub = true;
-            if (!p[3] && p[5] == 8 && p[7] == 0x50 && (p[6] == 6 || p[6] == 2 || p[6] == 5)) {
+            if (!found_storage && !p[3] && p[5] == 8 && p[7] == 0x50 && (p[6] == 6 || p[6] == 2 || p[6] == 5)) {
+                found_storage = true;
                 role = 1;
                 d->iface = p[2];
                 d->atapi = p[6] != 6;
+            }
+            if (!found_storage && !p[3] && p[5] == 8 && p[6] == 4 && p[7] == 0) {
+                found_storage = cbi = true;
+                role = 3;
+                d->iface = p[2];
             }
             if (!p[3] && p[5] == 3 && p[6] == 1 && p[7] == 1) {
                 role = 2;
@@ -393,12 +437,14 @@ static bool enumerate(struct device *d)
         }
         if (p[1] == 5 && p[0] >= 7) {
             struct pipe ep = {p[2] & 15, 0, (p[4] | (p[5] << 8)) & 0x7ff};
-            if (role == 1 && (p[3] & 3) == 2) {
+            if ((role == 1 || role == 3) && (p[3] & 3) == 2) {
                 if (p[2] & 128)
                     d->in = ep;
                 else
                     d->out = ep;
             }
+            if (role == 3 && (p[2] & 128) && (p[3] & 3) == 3 && ep.packet >= 2)
+                d->cbi_status = ep;
             if (role == 2 && (p[2] & 128) && (p[3] & 3) == 3) {
                 d->key = ep;
                 key_interval = p[6];
@@ -408,7 +454,7 @@ static bool enumerate(struct device *d)
     }
     if (control(d, 0, 9, cfg, 0, 0, 0) < 0)
         return false;
-    d->storage = d->in.packet && d->out.packet;
+    d->storage = d->in.packet && d->out.packet && (!cbi || d->cbi_status.packet);
     if (d->key.packet && control(d, 0x21, 11, 0, d->key_iface, 0, 0) >= 0) {
         d->keyboard = true;
         control(d, 0x21, 10, 0, d->key_iface, 0, 0);
@@ -525,7 +571,7 @@ static void forget_devices(void)
     }
     unsigned keep = 0;
     for (unsigned i = 0; i < drive_count; i++)
-        if (drives[i].kind != USB_DISK && drives[i].kind != USB_CD)
+        if (!usb_drive(drives[i].kind))
             drives[keep++] = drives[i];
     drive_count = keep;
     repeat.device = NULL;
@@ -654,14 +700,21 @@ bool usb_read(unsigned n, u32 lba, unsigned count, void *buf)
         return false;
     unsigned size = 0;
     for (unsigned i = 0; i < drive_count; i++)
-        if ((drives[i].kind == USB_DISK || drives[i].kind == USB_CD) && drives[i].id == n)
+        if (usb_drive(drives[i].kind) && drives[i].id == n)
             size = drives[i].block;
     if (!size)
         return false;
     u8 cmd[10] = {0x28, 0, lba >> 24, lba >> 16, lba >> 8, lba, 0, count >> 8, count};
-    for (int retry = 0; retry < 2 && devices[n].h->ready; retry++)
-        if (scsi(devices + n, cmd, sizeof cmd, buf, count * size) >= 0)
+    struct device *d = devices + n;
+    for (int retry = 0; retry < 2 && d->h->ready; retry++) {
+        if (scsi(d, cmd, sizeof cmd, buf, count * size) >= 0)
             return true;
+        if (d->cbi_status.packet) {
+            /* UFI may reject a retry until REQUEST SENSE clears the error. */
+            u8 sense[18];
+            request_sense(d, sense);
+        }
+    }
     return false;
 }
 static void stop_host(struct host *h)

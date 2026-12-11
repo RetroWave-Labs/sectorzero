@@ -22,7 +22,7 @@ struct device {
     struct host *h;
     struct device *parent;          /* upstream hub; port remains the zero-based root port */
     u8 addr, speed, port, hub_port; /* hub_port is one-based, as on the wire */
-    struct pipe ctrl, in, out, key;
+    struct pipe ctrl, in, out, key, cbi_status;
     u8 iface, key_iface;
     bool storage, keyboard, atapi, hub;
     u8 key_queue; /* one-based UHCI queue, zero for synchronous polling */
@@ -34,7 +34,7 @@ struct transfer {
     struct device *d;
     struct pipe *p;
     void *buf;
-    unsigned len, token;
+    unsigned len, token, timeout_ms;
     bool periodic;
 };
 static inline u32 reg(struct host *h, unsigned off)

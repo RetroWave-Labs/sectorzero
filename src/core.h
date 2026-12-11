@@ -103,7 +103,11 @@ bool usb_finish(int keep_device);
 void usb_menu_label(unsigned id, bool optical);
 u16 usb_bios_key(bool consume);
 enum { KEY_UP = 0x100, KEY_DOWN };
-enum { BIOS_DISK, USB_DISK, USB_CD, BIOS_CD, RAM_DISK, BIOS_FLOPPY };
+enum { BIOS_DISK, USB_DISK, USB_CD, USB_FLOPPY, BIOS_CD, RAM_DISK, BIOS_FLOPPY };
+static inline bool usb_drive(unsigned kind)
+{
+    return kind >= USB_DISK && kind <= USB_FLOPPY;
+}
 enum { ISO_VOLUME_ID_BYTES = 32 };
 extern u32 ram_start, ram_bytes;
 struct drive {

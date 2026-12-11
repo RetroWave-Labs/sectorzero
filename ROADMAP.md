@@ -54,10 +54,16 @@ with 2,531 bytes free before its checksum. In the compact PCM profile, the
 NRV-packed core grew from 17,852 to 18,119 bytes. These figures measure the
 Sector Zero payload before Award packs the combined BIOS image.
 
+Adding UFI/CBI USB floppy boot and preserving A20 during resident disk reads
+brought the release core to 30,620 bytes and the PXELINUX image to 33,184 bytes.
+The standalone 32 KiB hotkey ROM has 1,475 bytes free before its checksum.
+
 ## Test matrix
 
 | Platform | What to verify |
 | --- | --- |
+| Physical BIOS floppy | The operator booted from a native A: drive. A physical B: drive and cable are pending. |
+| TEAC FD-05PUB (`0644:0000`), physical USB reader in QEMU | The same 1.44 MB DOS diskette reached the A: prompt through the emulated floppy controller backed by the host block device and through USB passthrough to OHCI and UHCI. On both USB controllers, `VER` printed `MS-DOS Version 6.22`. The reader exposes UFI/CBI (`08/04/00`). A separate QEMU payload disables A20 before a BIOS disk read on OHCI and verifies both the returned data and the caller's A20 state. |
 | QEMU with SeaBIOS and an ISA floppy controller | Tested zero, one and two configured drives. The menu and USB rescan performed zero floppy reads. An empty drive booted after inserting a diskette and pressing Enter again. Distinct test sectors verified A:, B: as A:, native B:, BIOS geometry and write-protect status. With A: empty, FreeDOS kernel 2043 booted from a 2.88 MB image in B:, read a file and reached the `A:\>` prompt. |
 | QEMU with cascaded USB hubs | On OHCI and UHCI, the Syslinux disk moved from port `1.4.1` to `1.4.3` on rescan. A keyboard behind the hub typed the boot label and the payload ran. A separate OHCI run loaded the OpenWrt Geode kernel from the disk through both hubs and reached preinit. |
 | QEMU with SeaBIOS | Test a non-Geode CPU, each USB controller family, headless serial with i8042 disabled, and VGA with a USB keyboard. Attach the test disk and optical drive to the emulated USB bus. Exercise PXE, floppy, CD, and option ROM entry, a late device, a missing device, and a recoverable read error. |
