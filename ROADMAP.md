@@ -47,10 +47,18 @@ packed core. UniBIOS dry-run measured 211,455 bytes of compressed records
 against the 210,981-byte PCM budget (474 bytes over). The previously tested
 PCM BIOS with iPXE, before hub support, has 349 bytes free.
 
+With the same GCC 16.2.0 toolchain, BIOS floppy selection and A:/B: swapping
+increased the release core from 28,956 to 29,564 bytes and the PXELINUX image
+from 31,520 to 32,128 bytes. The standalone hotkey ROM stayed at 32 KiB,
+with 2,531 bytes free before its checksum. In the compact PCM profile, the
+NRV-packed core grew from 17,852 to 18,119 bytes. These figures measure the
+Sector Zero payload before Award packs the combined BIOS image.
+
 ## Test matrix
 
 | Platform | What to verify |
 | --- | --- |
+| QEMU with SeaBIOS and an ISA floppy controller | Tested zero, one and two configured drives. The menu and USB rescan performed zero floppy reads. An empty drive booted after inserting a diskette and pressing Enter again. Distinct test sectors verified A:, B: as A:, native B:, BIOS geometry and write-protect status. With A: empty, FreeDOS kernel 2043 booted from a 2.88 MB image in B:, read a file and reached the `A:\>` prompt. |
 | QEMU with cascaded USB hubs | On OHCI and UHCI, the Syslinux disk moved from port `1.4.1` to `1.4.3` on rescan. A keyboard behind the hub typed the boot label and the payload ran. A separate OHCI run loaded the OpenWrt Geode kernel from the disk through both hubs and reached preinit. |
 | QEMU with SeaBIOS | Test a non-Geode CPU, each USB controller family, headless serial with i8042 disabled, and VGA with a USB keyboard. Attach the test disk and optical drive to the emulated USB bus. Exercise PXE, floppy, CD, and option ROM entry, a late device, a missing device, and a recoverable read error. |
 | 86Box, ASUS P5A with Award BIOS 1011.005 | The floppy image reached the serial menu on 86Box 6.0. On a 7.0 development build, Award ran the 32 KiB hotkey ROM mapped at `0xD0000` on a Generic ISA ROM Board. With the floppy drive disabled, pressing `0` on COM1 selected the menu and it opened after POST. With the boot floppy inserted, letting the ROM count down through `0` allowed normal floppy boot. |

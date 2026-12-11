@@ -25,6 +25,11 @@ CASES = [
     "local",
     "chs",
     "floppy",
+    "floppy-none",
+    "floppy-empty",
+    "floppy-a",
+    "floppy-b-swap",
+    "floppy-b-native",
     "cd",
     "rom",
     "rom-hotkey-timeout",
@@ -98,6 +103,8 @@ class Guest:
                 "qemu-system-i386",
                 "-machine",
                 "pc" if ps2 else "pc,i8042=off",
+                "-global",
+                "isa-fdc.fallback=none",  # No implicitly configured empty A: in disk/USB tests.
                 "-m",
                 "128",
                 "-accel",
@@ -163,6 +170,7 @@ class Guest:
                         raise AssertionError(result)
                     if "return" in result:
                         break
+            return result["return"]
 
     def close(self):
         self.proc.terminate()
@@ -405,7 +413,7 @@ def floppy_cd(tmp, kib):
     return image
 
 
-def select_drive(guest, menu, target):
+def choose_drive(guest, menu, target):
     choices = re.findall(rb"^ [ >] ((?:USB |BIOS|RAM ): [^\r\n]+)", menu, re.MULTILINE)
     for index, label in enumerate(choices, 1):
         if label.startswith(target):
@@ -413,8 +421,71 @@ def select_drive(guest, menu, target):
             break
     else:
         raise AssertionError(f"{target!r} missing from {menu!r}")
-    guest.wait(MENU)
+    return guest.wait(MENU)
+
+
+def select_drive(guest, menu, target):
+    choose_drive(guest, menu, target)
     guest.send(b"\r")
+
+
+def check_bios_floppy(name, tmp, log_dir):
+    units = 2 if name.startswith("floppy-b-") else int(name != "floppy-none")
+    native = name == "floppy-b-native"
+    args = entry("linux", tmp)
+    hd = tmp / "floppy-test-hd.img"
+    with hd.open("wb") as f:
+        f.seek(512)
+        f.write(b"H")
+        f.truncate(2 << 20)
+    args += ["-drive", f"if=ide,file={hd},format=raw"]
+    for unit in range(units):
+        image = tmp / f"fd{unit}.img"
+        run("nasm", "-f", "bin", f"-DUNIT={unit}", f"-DBOOT_DL={unit if native else 0}",
+            f"-DDRIVES={units}", ROOT / "tests/floppy.asm", "-o", image)
+        with image.open("ab") as f:
+            f.truncate((1200 if unit else 1440) * 1024)
+        if name == "floppy-empty":
+            args += ["-drive", "if=none,id=fd0,readonly=on", "-device", "floppy,unit=0,drive=fd0,drive-type=144"]
+        else:
+            args += ["-drive", f"if=floppy,index={unit},id=fd{unit},file={image},format=raw,readonly=on"]
+
+    guest = Guest(args, tmp)
+    try:
+        menu = guest.wait(MENU)
+        guest.send(b"r")
+        rescanned = guest.wait(MENU)
+        for rows in (menu, rescanned):
+            assert rows.count(b"BIOS: Floppy ") == units, rows
+            assert (b"BIOS: Floppy A:" in rows) == (units > 0), rows
+            assert (b"BIOS: Floppy B: [boot as A:]" in rows) == (units == 2), rows
+        if units and name != "floppy-empty":
+            stats = {r["device"]: r["stats"] for r in guest.command("query-blockstats") if "device" in r}
+            for unit in range(units):
+                assert stats[f"fd{unit}"]["rd_operations"] == 0, "floppy read before selection"
+        if units == 0:
+            return
+        if units == 2:
+            update = choose_drive(guest, rescanned, b"BIOS: Floppy B:")
+            assert b"> BIOS: Floppy B: [boot as A:]  S toggle" in update, update
+            if native:
+                guest.send(b"pS")  # P must not offer partitions on a floppy
+                assert b"> BIOS: Floppy B: [boot as B:]" in guest.wait(MENU)
+        else:
+            choose_drive(guest, rescanned, b"BIOS: Floppy A:")
+        guest.send(b"\r")
+        if name == "floppy-empty":
+            guest.wait(b"Boot failed: could not read floppy boot sector.")
+            guest.wait(MENU)
+            guest.command("blockdev-change-medium", device="fd0", filename=str(tmp / "fd0.img"), format="raw",
+                          **{"read-only-mode": "read-only"})
+            guest.send(b"\r")
+        letter = "B" if units == 2 else "A"
+        guest.wait(f"FLOPPY {letter} AS {'B' if native else 'A'} OK".encode())
+    finally:
+        if log_dir:
+            (log_dir / f"{name}.log").write_bytes(guest.log)
+        guest.close()
 
 
 def check_hub(controller, tmp, log_dir):
@@ -541,6 +612,10 @@ def main():
         with disk.open("ab") as f:
             f.truncate(2 << 20)
         for name in cases:
+            if name.startswith("floppy-"):
+                check_bios_floppy(name, tmp, args.log_dir)
+                print("PASS", name, flush=True)
+                continue
             if name in ("hub-uhci", "hub-ohci"):
                 check_hub(name[4:], tmp, args.log_dir)
                 print("PASS", name, flush=True)

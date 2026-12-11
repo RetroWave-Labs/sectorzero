@@ -6,7 +6,8 @@
 struct drive drives[32];
 unsigned drive_count;
 extern u8 virtual_id, local_cd, disk_count, shift_bios_disks, resident_keyboard, resident_end[];
-extern u8 floppy_count;
+extern u8 floppy_count, swap_floppies;
+static bool boot_b_as_b;
 static struct drive selected;
 static u8 last_status;
 struct dap {
@@ -116,13 +117,13 @@ static bool read_edd_sector(u8 id, u32 lba)
     regs.si = phys(&packet) & 15;
     return disk_bios(id, 0x42);
 }
-static bool read_chs_sector(u8 id, u16 cx, u8 head)
+static bool read_chs_sector(u8 id, u16 cx, u8 head, void *dest)
 {
     regs.a = 0x0201;
     regs.c = cx;
     regs.d = (head << 8) | id;
-    regs.es = phys(local_buffer) >> 4;
-    regs.b = phys(local_buffer) & 15;
+    regs.es = phys(dest) >> 4;
+    regs.b = phys(dest) & 15;
     bios(0x13);
     return !(regs.flags & 1);
 }
@@ -135,7 +136,7 @@ static struct {
 static void probe_bios_mbr(const struct drive *d)
 {
     unsigned slot = d->id - 0x80;
-    bios_mbr[slot].ok = d->edd ? read_edd_sector(d->id, 0) : read_chs_sector(d->id, 1, 0);
+    bios_mbr[slot].ok = d->edd ? read_edd_sector(d->id, 0) : read_chs_sector(d->id, 1, 0, local_buffer);
     bios_mbr[slot].status = regs.a >> 8;
     if (bios_mbr[slot].ok) {
         memcpy(&bios_mbr[slot].signature, local_buffer + 440, sizeof(u32));
@@ -183,7 +184,7 @@ static bool local_read(const struct drive *d, u32 lba, void *out)
         return false;
     for (unsigned i = 0; i < 2; i++) {
         u16 cx = ((cyl & 255) << 8) | ((cyl >> 2) & 0xc0) | (lba % spt + 1);
-        if (read_chs_sector(d->id, cx, track % heads)) {
+        if (read_chs_sector(d->id, cx, track % heads, local_buffer)) {
             memcpy(out, local_buffer, 512);
             return true;
         }
@@ -551,6 +552,15 @@ static const char *boot(unsigned index, int part, struct boot_error *error)
         const char *reason = optical_boot(&selected, error);
         if (reason)
             return reason;
+    } else if (selected.kind == BIOS_FLOPPY) {
+        /* A floppy bootstrap needs only C/H/S 0/0/1. Read directly into a
+           DMA-safe buffer and allow old diskettes without an MBR signature. */
+        jump_address = 0x7c00;
+        if (!read_chs_sector(selected.id, 1, 0, (void *)jump_address)) {
+            disk_bios(selected.id, 0);
+            if (!read_chs_sector(selected.id, 1, 0, (void *)jump_address))
+                return "could not read floppy boot sector.";
+        }
     } else {
         if (!read_boot_mbr(&drives[index])) {
             if (selected.kind == USB_DISK)
@@ -590,6 +600,10 @@ static const char *boot(unsigned index, int part, struct boot_error *error)
         disk_count = *(volatile u8 *)0x475;
     } else {
         boot_drive = selected.id;
+        if (selected.kind == BIOS_FLOPPY && selected.id == 1 && !boot_b_as_b) {
+            boot_drive = 0;
+            swap_floppies = 1;
+        }
         if (optical) {
             local_cd = 1;
             virtual_id = boot_drive;
@@ -612,7 +626,7 @@ static const char *boot(unsigned index, int part, struct boot_error *error)
         }
         cd.drive = boot_drive;
     }
-    if (virtual_id || resident_keyboard)
+    if (virtual_id || resident_keyboard || swap_floppies)
         bios(0xf0);
     bios(0xf1);
     return "bootloader handoff returned.";
@@ -638,6 +652,16 @@ static void show_drive(unsigned i, bool selected, int part)
         break;
     case RAM_DISK:
         say("RAM : Disk");
+        break;
+    case BIOS_FLOPPY:
+        say("BIOS: Floppy ");
+        if (!d->id)
+            say("A:");
+        else {
+            say(boot_b_as_b ? "B: [boot as B:]" : "B: [boot as A:]");
+            if (selected)
+                say("  S toggle");
+        }
         break;
     case BIOS_DISK:
     case BIOS_CD:
@@ -712,6 +736,14 @@ void menu(void)
         }
     for (unsigned i = 0; i < COUNT(bios_cd_labels); i++)
         find_bios(0xe0 + i, true);
+    /* POST's equipment byte describes configured drives even with no disk
+       inserted. Do not query or reset the floppy controller during scans. */
+    u8 equipment = *(volatile u8 *)0x410;
+    if (equipment & 1) {
+        drives[drive_count++] = (struct drive){.kind = BIOS_FLOPPY};
+        if (equipment & 0xc0)
+            drives[drive_count++] = (struct drive){.kind = BIOS_FLOPPY, .id = 1};
+    }
     if (extended)
         usb_scan(true);
     else
@@ -757,7 +789,9 @@ void menu(void)
         } else if (c >= '1' && c <= '9' && (unsigned)(c - '1') < drive_count) {
             pos = c - '1';
             part = -1;
-        } else if ((c == 'p' || c == 'P') && drives[pos].block == 512)
+        } else if ((c == 's' || c == 'S') && drives[pos].kind == BIOS_FLOPPY && drives[pos].id == 1)
+            boot_b_as_b = !boot_b_as_b;
+        else if ((c == 'p' || c == 'P') && drives[pos].block == 512)
             part = part == 3 ? -1 : part + 1;
         else if (c == '\r' || c == '\n') {
             struct boot_error error = {0};

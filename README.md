@@ -67,7 +67,10 @@ MBR disk signature. The bootloader keeps the BIOS drive number and the other dis
 - **USB disk.** USB Mass Storage Bulk-Only devices with 512-byte sectors. Sector Zero boots an MBR or a primary partition boot sector and serves the selected disk at BIOS drive `0x80`. Existing BIOS hard disks move up one drive number. Writes through the resident service return write-protect status.
 - **USB CD-ROM.** 2048-byte logical blocks and x86 El Torito boot images. Sector Zero supplies the boot status and subsequent sector reads required by ISOLINUX.
 - **Local disk or CD.** Disks use BIOS EDD with a CHS fallback. A local CD needs firmware support for EDD optical reads.
+- **BIOS floppy.** The menu lists A: and B: according to the equipment flags set by POST. Sector Zero first reads the diskette when you press Enter. If the drive is empty, insert a diskette and press Enter again.
 - **RAM disk.** An optional raw disk image passed as a Linux-protocol initrd can be chainloaded through the same read-only BIOS service. This also exercises the handoff independently of USB.
+
+When you boot from B:, Sector Zero presents it as A: by swapping the two drive numbers for BIOS INT 13h calls. This lets a DOS boot sector that always reads from A: continue loading from the selected diskette. The firmware handles the actual reads and writes. The swap leaves the boot sector on disk intact. To pass B: to the boot sector under its original drive number, highlight B: and press S before Enter.
 
 Both BIOS and USB CD-ROMs support no-emulation boot images and 1.2, 1.44 and 2.88 MB floppy images. A floppy image boots as drive `0x00` with read-only 512-byte sectors. The original BIOS drive A: is accessible as B: while emulation is active.
 

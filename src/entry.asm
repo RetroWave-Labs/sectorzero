@@ -204,11 +204,16 @@ load_regs:
 install:
     xor ax,ax
     mov es,ax
+    mov bx,floppy_swap_interrupt
+    cmp byte [swap_floppies],0
+    jne .disk
+    mov bx,disk_interrupt
     cmp byte [virtual_id],0
     je .keyboard
+.disk:
     mov eax,[es:0x13*4]
     mov [old13],eax
-    mov word [es:0x13*4],disk_interrupt
+    mov [es:0x13*4],bx
     mov [es:0x13*4+2],cs
 .keyboard:
     cmp byte [resident_keyboard],0
@@ -223,6 +228,25 @@ install:
     mov word [es:0x15*4],memory_interrupt
     mov [es:0x15*4+2],cs
     jmp enter_pm
+
+; Both units are real BIOS floppies. Translate the unit number only.
+floppy_swap_interrupt:
+    cmp dl,1
+    ja .chain
+    cmp ah,8
+    je .geometry
+    push dx
+    xor dl,1
+    stc
+    pushf
+    call far [cs:old13]
+    pop dx                       ; caller's logical drive, firmware's status
+    jmp return_carry
+.geometry:
+    xor dl,1                     ; AH=08h returns the drive count in DL
+.chain:
+    jmp far [cs:old13]
+
 disk_interrupt:
     cmp byte [cs:floppy_count],0
     je .check_disk
@@ -535,6 +559,8 @@ launch:
     jne .memory_ready
     cmp byte [virtual_id],0
     jne .memory_ready
+    cmp byte [swap_floppies],0
+    jne .memory_ready
     xor ax,ax
     mov es,ax
     mov ax,[old_conventional]
@@ -598,6 +624,8 @@ global local_cd
 local_cd: db 0
 global floppy_count
 floppy_count: db 0
+global swap_floppies
+swap_floppies: db 0
 global disk_count
 disk_count: db 0
 global shift_bios_disks
