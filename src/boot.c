@@ -734,8 +734,48 @@ static void show(unsigned pos, int part, unsigned previous)
         say("Up/Down select, Enter boot, P partition, R rescan, X reboot\n");
     console_menu_end(update);
 }
+static void scan_menu_drives(unsigned local_count, bool bios_b, bool extended, bool watch_late)
+{
+    drive_count = local_count;
+    if (bios_b)
+        drives[drive_count++] = (struct drive){.kind = BIOS_FLOPPY, .id = 1};
+    if (!extended)
+        return;
+    usb_scan(watch_late);
+    if (!bios_b)
+        return;
+
+    unsigned floppy = drive_count;
+    for (unsigned i = local_count + 1; i < drive_count; i++) {
+        if (drives[i].kind != USB_FLOPPY)
+            continue;
+        if (floppy != drive_count)
+            return;
+        floppy = i;
+    }
+    if (floppy == drive_count)
+        return;
+
+    /* A legacy USB floppy can appear in POST's count. AT CMOS register 10h
+       identifies the configured A: and B: drives in separate nibbles. */
+    outb(0x70, 0x10);
+    u8 types = inb(0x71);
+    debug_field("BIOS floppy CMOS types ", types);
+    debug_puts("\n");
+    if ((types & 15) || types < 0x10 || types > 0x50)
+        return;
+
+    /* Keep a late rescan's selection on the disk that replaces B:. */
+    drives[local_count] = drives[floppy];
+    for (unsigned i = floppy + 1; i < drive_count; i++)
+        drives[i - 1] = drives[i];
+    drive_count--;
+}
+
 void menu(void)
 {
+    /* Sample the POST inventory before any disk or USB probes. */
+    u8 equipment = *(volatile u8 *)0x410;
     timer_init();
     console_init();
     say("\n" BANNER " starting\n");
@@ -758,18 +798,17 @@ void menu(void)
         find_bios(0xe0 + i, true);
     /* POST's equipment byte describes configured drives even with no disk
        inserted. Do not query or reset the floppy controller during scans. */
-    u8 equipment = *(volatile u8 *)0x410;
-    if (equipment & 1) {
+    bool bios_b = (equipment & 1) && (equipment & 0xc0);
+    if (equipment & 1)
         drives[drive_count++] = (struct drive){.kind = BIOS_FLOPPY};
-        if (equipment & 0xc0)
-            drives[drive_count++] = (struct drive){.kind = BIOS_FLOPPY, .id = 1};
-    }
-    if (extended)
-        usb_scan(true);
-    else
+    unsigned local_count = drive_count;
+    scan_menu_drives(local_count, bios_b, extended, true);
+    if (!extended)
         say("A20 unavailable. BIOS drives only.\n");
     scan_progress_end();
 #ifdef SECTORZERO_FULL_TRACE
+    debug_field("BIOS floppy equipment ", equipment);
+    debug_puts("\n");
     for (unsigned i = 0; i < drive_count; i++)
         if (drives[i].kind == BIOS_DISK)
             show_bios_mbr(&drives[i]);
@@ -790,7 +829,7 @@ void menu(void)
         if (late || c == 'r' || c == 'R') {
             if (extended) {
                 scan_progress_begin("Rescanning USB ");
-                usb_scan(!late);
+                scan_menu_drives(local_count, bios_b, true, !late);
                 scan_progress_end();
             }
             previous = drive_count;

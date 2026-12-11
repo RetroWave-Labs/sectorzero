@@ -30,6 +30,8 @@ CASES = [
     "floppy-a",
     "floppy-b-swap",
     "floppy-b-native",
+    "floppy-post-alias",
+    "floppy-post-two-drives",
     "cd",
     "rom",
     "rom-hotkey-timeout",
@@ -430,6 +432,50 @@ def select_drive(guest, menu, target):
     guest.send(b"\r")
 
 
+def check_floppy_post(name, tmp, log_dir):
+    run("make", "-s", "build/floppy-post.lkrn")
+    image = tmp / "floppy-post.img"
+    run("nasm", "-DCHS_TEST", "-f", "bin", ROOT / "tests/record.asm", "-o", image)
+    with image.open("ab") as f:
+        f.truncate(1440 * 1024)
+    units = 2 if name == "floppy-post-two-drives" else 1
+    args = ["-kernel", str(BUILD / "floppy-post.lkrn"), "-device", "pci-ohci,id=hc"]
+    for unit in range(units):
+        args += ["-drive", f"if=floppy,index={unit},id=fd{unit},file={image},format=raw,readonly=on"]
+    args += ["-drive", f"if=none,id=medium,file={image},format=raw,readonly=on",
+             "-device", "usb-storage,bus=hc.0,port=1,id=reader,drive=medium"]
+    if units == 1:
+        args += ["-drive", f"if=none,id=again,file={image},format=raw,readonly=on"]
+    guest = Guest(args, tmp)
+    try:
+        def check_menu(menu, reader):
+            assert menu.count(b"BIOS: Floppy A:") == 1, menu
+            assert menu.count(b"USB : Floppy ") == int(reader), menu
+            assert menu.count(b"BIOS: Floppy B:") == int(units == 2 or not reader), menu
+
+        menu = guest.wait(MENU)
+        check_menu(menu, True)
+        guest.send(b"r")
+        menu = guest.wait(MENU)
+        check_menu(menu, True)
+        stats = {r["device"]: r["stats"] for r in guest.command("query-blockstats") if "device" in r}
+        assert all(stats[f"fd{unit}"]["rd_operations"] == 0 for unit in range(units))
+        if units == 1:
+            guest.command("device_del", id="reader")
+            guest.send(b"r")
+            check_menu(guest.wait(MENU), False)
+            guest.command("device_add", driver="usb-storage", bus="hc.0", port="1", drive="again")
+            guest.send(b"r")
+            menu = guest.wait(MENU)
+            check_menu(menu, True)
+        select_drive(guest, menu, b"USB : Floppy ")
+        guest.wait(b"PAYLOAD READ OK")
+    finally:
+        if log_dir:
+            (log_dir / f"{name}.log").write_bytes(guest.log)
+        guest.close()
+
+
 def check_bios_floppy(name, tmp, log_dir):
     units = 2 if name.startswith("floppy-b-") else int(name != "floppy-none")
     native = name == "floppy-b-native"
@@ -614,7 +660,10 @@ def main():
             f.truncate(2 << 20)
         for name in cases:
             if name.startswith("floppy-"):
-                check_bios_floppy(name, tmp, args.log_dir)
+                if name.startswith("floppy-post-"):
+                    check_floppy_post(name, tmp, args.log_dir)
+                else:
+                    check_bios_floppy(name, tmp, args.log_dir)
                 print("PASS", name, flush=True)
                 continue
             if name in ("hub-uhci", "hub-ohci"):

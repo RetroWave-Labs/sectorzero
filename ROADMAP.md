@@ -57,12 +57,13 @@ Sector Zero payload before Award packs the combined BIOS image.
 Adding UFI/CBI USB floppy boot and preserving A20 during resident disk reads
 brought the release core to 30,620 bytes and the PXELINUX image to 33,184 bytes.
 The standalone 32 KiB hotkey ROM has 1,475 bytes free before its checksum.
+The BIOS B: alias filter adds 128 bytes to the release core, leaving 1,347 bytes in that ROM.
 
 ## Test matrix
 
 | Platform | What to verify |
 | --- | --- |
-| Physical BIOS floppy | The operator booted from a native A: drive. A physical B: drive and cable are pending. |
+| ECS K7S5A V3.1, native and USB floppies | The operator booted from the native 1.44 MB A: drive and the TEAC USB reader. With B: set to None in setup, the old menu also listed BIOS B: after a cold start. A warm restart showed only A: and the TEAC. The menu filter still needs a cold-start check on this board. A physical B: drive and cable are pending. |
 | TEAC FD-05PUB (`0644:0000`), physical USB reader in QEMU | The same 1.44 MB DOS diskette reached the A: prompt through the emulated floppy controller backed by the host block device and through USB passthrough to OHCI and UHCI. On both USB controllers, `VER` printed `MS-DOS Version 6.22`. The reader exposes UFI/CBI (`08/04/00`). A separate QEMU payload disables A20 before a BIOS disk read on OHCI and verifies both the returned data and the caller's A20 state. |
 | QEMU with SeaBIOS and an ISA floppy controller | Tested zero, one and two configured drives. The menu and USB rescan performed zero floppy reads. An empty drive booted after inserting a diskette and pressing Enter again. Distinct test sectors verified A:, B: as A:, native B:, BIOS geometry and write-protect status. With A: empty, FreeDOS kernel 2043 booted from a 2.88 MB image in B:, read a file and reached the `A:\>` prompt. |
 | QEMU with cascaded USB hubs | On OHCI and UHCI, the Syslinux disk moved from port `1.4.1` to `1.4.3` on rescan. A keyboard behind the hub typed the boot label and the payload ran. A separate OHCI run loaded the OpenWrt Geode kernel from the disk through both hubs and reached preinit. |

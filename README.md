@@ -67,7 +67,7 @@ MBR disk signature. The bootloader keeps the BIOS drive number and the other dis
 - **USB disk.** USB Mass Storage Bulk-Only devices with 512-byte sectors. Sector Zero boots an MBR or a primary partition boot sector and serves the selected disk at BIOS drive `0x80`. Existing BIOS hard disks move up one drive number. Writes through the resident service return write-protect status.
 - **USB CD-ROM.** 2048-byte logical blocks and x86 El Torito boot images. Sector Zero supplies the boot status and subsequent sector reads required by ISOLINUX.
 - **Local disk or CD.** Disks use BIOS EDD with a CHS fallback. A local CD needs firmware support for EDD optical reads.
-- **BIOS floppy.** The menu lists A: and B: according to the equipment flags set by POST. Sector Zero first reads the diskette when you press Enter. If the drive is empty, insert a diskette and press Enter again.
+- **BIOS floppy.** The menu lists the drives reported by POST. Some firmware also counts a USB floppy as B:. When AT CMOS configures only A: and Sector Zero detects one USB floppy with media, the menu shows that reader under USB and omits B:. A configured B: remains available even with a USB reader attached. Sector Zero first reads a BIOS diskette when you press Enter. If the drive is empty, insert a diskette and press Enter again.
 - **USB floppy.** UFI readers using Control/Bulk/Interrupt transport appear as `USB : Floppy`, followed by the reader name and USB port. Choose this entry to boot the diskette as A: through Sector Zero. It serves read-only BIOS sectors for standard 720 KiB, 1.2 MB, 1.44 MB and 2.88 MB media. After inserting a diskette in an empty reader, press R.
 - **RAM disk.** An optional raw disk image passed as a Linux-protocol initrd can be chainloaded through the same read-only BIOS service. This also exercises the handoff independently of USB.
 
@@ -97,6 +97,11 @@ For a POST hotkey trace, build `build/sectorzero-hotkey-trace.rom` with the same
 For a 32 KiB option ROM slot, build `build/sectorzero-hotkey-menu32.rom` with the same PCI settings. It retains the HID count, keyboard source and `SZMENU` row during menu input. The build fails if these diagnostics grow beyond the slot.
 
 Both diagnostic hotkey ROMs print the guard map and the initial and final EBDA segments on VGA and COM1 when POST reaches INT 19h. Each set bit marks a 1 KiB block whose contents changed after the ROM was selected. For example, `Guard map 8000  EBDA 9e80>9e40` means the highest block changed and the BIOS moved the EBDA down by 1 KiB.
+
+The full trace prints `BIOS floppy equipment`, the byte captured from the BIOS Data Area before disk discovery.
+Mask it with `0xc1` to compare POST inventories: `0x01` means one floppy and `0x41` means two.
+When checking a possible USB alias for B:, `BIOS floppy CMOS types` gives the configured drive types.
+For example, `0x40` means a 1.44 MB A: drive and an unconfigured B:.
 
 In 80-column BIOS text mode the full trace writes the current resident disk read to the top of the active video page. `SZ13` shows the request number, BIOS function, LBA, sector count and destination. `READ` means the read has started, and `DONE` means the sectors were copied to the caller. `SZHC` shows the EHCI transfer phase, endpoint, length, qTD token and controller status. `SZERR` retains the first transfer or read failure across retries. For an EHCI failure, `SZREG` records USBCMD, the frame index at submission and failure, and the queue head overlay token. It also saves the PCI status and command register pair (`PCI`), the asynchronous list address (`AS`), and the PCI latency timer (`LT`) before driver recovery. All numbers are hexadecimal.
 

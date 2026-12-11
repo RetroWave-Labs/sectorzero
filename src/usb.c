@@ -569,11 +569,6 @@ static void forget_devices(void)
             }
         }
     }
-    unsigned keep = 0;
-    for (unsigned i = 0; i < drive_count; i++)
-        if (!usb_drive(drives[i].kind))
-            drives[keep++] = drives[i];
-    drive_count = keep;
     repeat.device = NULL;
     nd = 0;
     buffered_keyboards = false;

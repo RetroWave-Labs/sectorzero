@@ -28,6 +28,12 @@ build/sectorzero.bin: build/sectorzero.elf
 	objcopy -O binary $< $@
 build/sectorzero.lkrn: boot/linux.asm build/sectorzero.bin
 	$(NASM) -f bin -o $@ $<
+build/floppy-post.o: tests/floppy-post.c src/core.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -c -o $@ $<
+build/floppy-post.lkrn: build/entry.o $(OBJECTS) build/floppy-post.o core.ld boot/linux.asm
+	$(LD) -m elf_i386 -static --no-relax -z noexecstack -T core.ld --wrap=menu --wrap=usb_scan -o build/floppy-post.elf $(filter %.o,$^)
+	objcopy -O binary build/floppy-post.elf build/floppy-post.bin
+	$(NASM) -DCORE_FILE='"build/floppy-post.bin"' -f bin -o $@ boot/linux.asm
 build/sectorzero-usb11.lkrn: boot/linux.asm build/sectorzero.bin
 	$(NASM) -DUSB11_ONLY -f bin -o $@ $<
 build/trace build/menu-trace:
