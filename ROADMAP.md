@@ -59,6 +59,39 @@ brought the release core to 30,620 bytes and the PXELINUX image to 33,184 bytes.
 The standalone 32 KiB hotkey ROM has 1,475 bytes free before its checksum.
 The BIOS B: alias filter adds 128 bytes to the release core, leaving 1,347 bytes in that ROM.
 
+## USB stack review
+
+The comparison used Sector Zero `14b3a5f` and Tendril `ee8e575`. Three focused checks exercised Sector Zero's
+transfer code in an i386 process. The BOT and EHCI checks used simulated device and controller replies.
+
+- **UHCI bulk reads.** A 4096-byte read chunk needs 512 TDs at an 8-byte maximum packet size or 256 TDs at 16 bytes.
+  The UHCI driver rejected both before submission because its pool holds 128 TDs. Cap each UHCI submission at
+  `128 × endpoint maximum packet size` and continue the same SCSI data phase. Cover a multi-sector read and a
+  2048-byte CD sector with small packets. [Tendril UHCI queue](https://github.com/Mintsuki/Tendril/blob/ee8e5757b8686db9f441638702056004e60fa032/src/hcd/uhci.c#L549-L609)
+- **Bulk-Only Transport stalls.** A successful status read completed the control case. A first STALL on the status
+  read triggered a class reset without a second attempt to read that command's status. Propagate STALL separately from
+  timeout and bus errors. After a data STALL, clear the endpoint halt and read the CSW. After the first CSW STALL,
+  clear Bulk-IN and retry the CSW once. Check the reset and halt-clear results before reusing data toggles.
+  [USB-IF BOT 1.0, sections 5.3 and 6.7](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf#page=15) · [Tendril transport states](https://github.com/Mintsuki/Tendril/blob/ee8e5757b8686db9f441638702056004e60fa032/src/class/msc.c#L2007-L2055)
+- **EHCI interrupt completion.** A keyboard report completed before timeout returned eight bytes. The same report
+  completed while the periodic schedule was stopping returned an error, even though DMA had delivered all eight bytes.
+  Recheck the qTD after the controller acknowledges the stop so the caller consumes the report and advances the toggle.
+  OHCI already checks for this late completion. [Tendril EHCI completion after unlink](https://github.com/Mintsuki/Tendril/blob/ee8e5757b8686db9f441638702056004e60fa032/src/hcd/ehci.c#L1188-L1202)
+- **Root-port enumeration.** Source inspection found that a failed enumeration before `SET_ADDRESS` leaves the root
+  port enabled while the scan moves on. Two devices could then answer at address zero on the same bus. External hubs
+  already disable the failed port. Apply the same isolation to the root and confirm it before resetting the next port.
+  [Tendril enumeration failure](https://github.com/Mintsuki/Tendril/blob/ee8e5757b8686db9f441638702056004e60fa032/src/core/port.c#L994-L1013)
+
+For the TEAC, both stacks pad the UFI command to 12 bytes, send it with ADSC and read completion on interrupt IN.
+Sector Zero checks only ASC in the two-byte completion. Tendril checks both ASC and ASCQ, with the same exceptions
+for INQUIRY and REQUEST SENSE. The UFI table lists no suggested error with zero ASC and nonzero ASCQ, so the
+practical effect on this reader is unconfirmed. [Tendril CBI status](https://github.com/Mintsuki/Tendril/blob/ee8e5757b8686db9f441638702056004e60fa032/src/class/msc.c#L1916-L1930) · [USB-IF UFI 1.0, table 51](https://www.usb.org/sites/default/files/usbmass-ufi10.pdf#page=51)
+
+For full- or low-speed devices behind a high-speed hub, Sector Zero locates the upstream transaction translator
+and its downstream port. Recovery from interrupted split control or bulk transfers also warrants a hardware test.
+Tendril clears the translator buffer for applicable errors before resuming transfers to that device.
+[Tendril split-transfer recovery](https://github.com/Mintsuki/Tendril/blob/ee8e5757b8686db9f441638702056004e60fa032/src/core/transfer.c#L549-L567)
+
 ## Test matrix
 
 | Platform | What to verify |
