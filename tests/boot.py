@@ -36,6 +36,7 @@ CASES = [
     "rom",
     "rom-hotkey-timeout",
     "rom-hotkey-serial",
+    "rom-hotkey-menu32",
     "rom-hotkey-keyboard",
     "rom-hotkey-ebda",
     "rom-hotkey-ebda-trace",
@@ -48,6 +49,7 @@ CASES = [
     "serial-append",
     "serial-invalid",
     *CONTROLLERS,
+    "usb-transport",
     "hub-ohci",
     "hub-uhci",
     "usb-names",
@@ -227,9 +229,13 @@ def entry(kind, tmp, cmdline=""):
         return ["-cdrom", str(BUILD / "sectorzero.iso"), "-boot", "d"]
     if kind == "rom":
         return ["-option-rom", str(BUILD / "sectorzero.rom"), "-nic", "none"]
-    if kind == "rom-hotkey":
+    if kind in ("rom-hotkey", "rom-hotkey-menu32"):
         rom = tmp / "e1000.rom"
-        run("nasm", "-DROM_HOTKEY", "-DPCI_VENDOR=0x8086", "-DPCI_DEVICE=0x100e",
+        flags = []
+        if kind == "rom-hotkey-menu32":
+            run("make", "-s", "build/menu-trace/sectorzero.bin")
+            flags = ["-DSECTORZERO_DEBUG", "-DROM_SLOT_BYTES=32768", '-DCORE_FILE="build/menu-trace/sectorzero.bin"']
+        run("nasm", *flags, "-DROM_HOTKEY", "-DPCI_VENDOR=0x8086", "-DPCI_DEVICE=0x100e",
             "-f", "bin", ROOT / "boot/rom.asm", "-o", rom)
         run("python3", ROOT / "tools/rom.py", rom)
         return ["-netdev", "user,id=n,restrict=on", "-device", f"e1000,netdev=n,romfile={rom}"]
@@ -659,6 +665,19 @@ def main():
         with disk.open("ab") as f:
             f.truncate(2 << 20)
         for name in cases:
+            if name == "usb-transport":
+                run("make", "-s", "build/usb-transport.lkrn")
+                guest = Guest(["-kernel", str(BUILD / "usb-transport.lkrn"), "-device", "piix3-usb-uhci,id=hc",
+                               "-device", "usb-kbd,bus=hc.0,port=1,usb_version=1",
+                               "-device", "usb-kbd,bus=hc.0,port=2,usb_version=1"], tmp)
+                try:
+                    guest.wait(b"USB transport checks passed")
+                finally:
+                    guest.close()
+                    if args.log_dir:
+                        (args.log_dir / f"{name}.log").write_bytes(guest.log)
+                print("PASS", name, flush=True)
+                continue
             if name.startswith("floppy-"):
                 if name.startswith("floppy-post-"):
                     check_floppy_post(name, tmp, args.log_dir)
@@ -680,8 +699,8 @@ def main():
                 name if name in {"floppy", "cd", "rom", "pxe", "pxelinux", "lpxelinux-reboot"} else "linux"
             )
             if name.startswith("rom-hotkey-"):
-                start = name if name.startswith("rom-hotkey-ebda") else "rom-hotkey"
-            if name == "local" or start == "rom-hotkey":
+                start = name if name.startswith("rom-hotkey-ebda") or name == "rom-hotkey-menu32" else "rom-hotkey"
+            if name == "local" or start in ("rom-hotkey", "rom-hotkey-menu32"):
                 media = ["-drive", f"file={disk},format=raw,if=ide"]
                 target = b"BIOS: Disk"
             if name in ("bios-usb", "bios-usb-second", "bios-usb-ambiguous"):

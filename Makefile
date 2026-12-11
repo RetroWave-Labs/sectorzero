@@ -34,10 +34,19 @@ build/floppy-post.lkrn: build/entry.o $(OBJECTS) build/floppy-post.o core.ld boo
 	$(LD) -m elf_i386 -static --no-relax -z noexecstack -T core.ld --wrap=menu --wrap=usb_scan -o build/floppy-post.elf $(filter %.o,$^)
 	objcopy -O binary build/floppy-post.elf build/floppy-post.bin
 	$(NASM) -DCORE_FILE='"build/floppy-post.bin"' -f bin -o $@ boot/linux.asm
+build/usb-transport.o build/usb-periodic.o: build/%.o: tests/%.c | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -c -o $@ $<
+build/usb-transport.lkrn: build/entry.o $(filter-out build/usb.o build/ehci.o,$(OBJECTS)) build/usb-transport.o build/usb-periodic.o core.ld boot/linux.asm
+	$(LD) -m elf_i386 -static --no-relax -z noexecstack -T core.ld --wrap=menu --wrap=uhci_transfer --wrap=ehci_transfer --wrap=reg_wait -o build/usb-transport.elf $(filter %.o,$^)
+	objcopy -O binary build/usb-transport.elf build/usb-transport.bin
+	$(NASM) -DCORE_FILE='"build/usb-transport.bin"' -f bin -o $@ boot/linux.asm
 build/sectorzero-usb11.lkrn: boot/linux.asm build/sectorzero.bin
 	$(NASM) -DUSB11_ONLY -f bin -o $@ $<
 build/trace build/menu-trace:
 	mkdir -p $@
+# Use the compact i486 profile for the diagnostic ROM's fixed 32 KiB slot.
+$(MENU_TRACE_OBJECTS): private override CFLAGS += -mpreferred-stack-boundary=2 -fomit-frame-pointer -fno-move-loop-invariants
+$(MENU_TRACE_OBJECTS): Makefile
 build/trace/%.o: src/%.c | build/trace
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DSECTORZERO_DEBUG -c -o $@ $<
 build/menu-trace/%.o: src/%.c | build/menu-trace
@@ -81,4 +90,4 @@ test: all
 	python3 tests/boot.py
 clean:
 	$(RM) -r build
--include $(OBJECTS:.o=.d) $(wildcard build/trace/*.d build/menu-trace/*.d)
+-include $(OBJECTS:.o=.d) build/usb-transport.d build/usb-periodic.d $(wildcard build/trace/*.d build/menu-trace/*.d)

@@ -295,6 +295,7 @@ int ehci_transfer(struct transfer *t)
         return -1;
     u32 endpoint = t->d->addr | (t->p->ep << 8) | (1 << 14) | ((u32)t->p->packet << 16);
     u32 caps = 1u << 30;
+    struct device *translator = NULL;
     if (t->d->speed == HIGH) {
         endpoint |= 2 << 12;
     } else {
@@ -305,7 +306,8 @@ int ehci_transfer(struct transfer *t)
             child = child->parent;
         if (!child->parent)
             return -1;
-        caps |= ((u32)child->hub_port << 23) | (child->parent->addr << 16);
+        translator = child->parent;
+        caps |= ((u32)child->hub_port << 23) | (translator->addr << 16);
         if (t->d->speed == LOW)
             endpoint |= 1 << 12;
         if (!t->p->ep)
@@ -357,24 +359,31 @@ int ehci_transfer(struct transfer *t)
         ehci_stop(h);
         return -1;
     }
-    unsigned left = (token >> 16) & 0x7fff;
-    bool failed = (token & 0xfc) || left > t->len;
-    trace_ehci(failed ? "ERROR" : "DONE", t, token, failed, first_frame, qh->token);
     if (t->periodic) {
         if (!set_schedule(h, PERIODIC_ENABLE, false))
             return -1;
-#ifdef SECTORZERO_FULL_TRACE
+        /* A report can arrive before the last scheduled microframe finishes. */
+        u32 final = td->token;
+        if ((token & 0xfc) || ((token >> 16) & 0x7fff) > t->len)
+            trace_hid_result(!(final & (0xfc | (0x7fff << 16))), final & 0x7c);
+        token = final;
+    }
+    unsigned left = (token >> 16) & 0x7fff;
+    bool failed = (token & 0xfc) || left > t->len;
+    trace_ehci(failed ? "ERROR" : "DONE", t, token, failed, first_frame, qh->token);
+    if (!t->periodic) {
         if (failed) {
-            u32 final = td->token;
-            trace_hid_result(!(final & (TD_ACTIVE | 0x7c | (0x7fff << 16))), final & 0x7c);
-        }
-#endif
-    } else if (failed) {
-        if (!configure_async(h, index, endpoint, caps))
-            return -1;
-    } else {
-        s->producer[index] ^= 1;
+            if (!configure_async(h, index, endpoint, caps))
+                return -1;
+        } else
+            s->producer[index] ^= 1;
     }
     barrier();
+    if ((token & 0xfc) == TD_HALTED && (token & (3 << 10)) && left <= t->len) {
+        t->actual = t->len - left;
+        return USB_STALL;
+    }
+    if (failed && translator && !t->periodic)
+        usb_clear_tt(translator, t);
     return failed ? -1 : (int)(t->len - left);
 }

@@ -69,13 +69,14 @@ static void discover(u16 id, u32 cls)
     u32 command = type == UHCI ? 5 : 2;
     pci_write(id, 4, (pci_read(id, 4) & 0xffff) | command);
 }
-static int transfer(struct device *d, struct pipe *p, unsigned token, void *buf, unsigned len, bool periodic)
+static int transfer(struct device *d, struct pipe *p, unsigned token, void *buf, unsigned len, bool periodic,
+                    unsigned *on_stall)
 {
     if (!d->h->ready || !p->packet)
         return -1;
     /* The disk may need to spin up or seek before data or CBI status arrives. */
     unsigned timeout = d->cbi_status.packet && p != &d->key ? 5000 : periodic ? 12 : 1000;
-    struct transfer t = {d, p, buf, len, token, timeout, periodic};
+    struct transfer t = {d, p, buf, len, token, timeout, periodic, 0};
     int n;
     switch (d->h->type) {
     case EHCI:
@@ -88,6 +89,8 @@ static int transfer(struct device *d, struct pipe *p, unsigned token, void *buf,
         n = uhci_transfer(&t);
         break;
     }
+    if (n == USB_STALL && on_stall)
+        *on_stall = t.actual;
     if (n >= 0) {
         unsigned packets = n ? ((unsigned)n + p->packet - 1) / p->packet : 1;
         if (n > 0 && (unsigned)n < len && !(n % p->packet))
@@ -104,22 +107,39 @@ static int control(struct device *d, u8 type, u8 req, u16 value, u16 index, void
 {
     struct setup s = {type, req, value, index, len};
     d->ctrl.toggle = 0;
-    if (transfer(d, &d->ctrl, SETUP, &s, 8, false) != 8)
+    int n = transfer(d, &d->ctrl, SETUP, &s, 8, false, NULL);
+    if (n != 8)
         goto failed;
     d->ctrl.toggle = 1;
-    int n = len ? transfer(d, &d->ctrl, (type & 128) ? IN : OUT, buf, len, false) : 0;
+    n = len ? transfer(d, &d->ctrl, (type & 128) ? IN : OUT, buf, len, false, NULL) : 0;
     if (n < 0)
         goto failed;
     d->ctrl.toggle = 1;
-    if (transfer(d, &d->ctrl, (type & 128) ? OUT : IN, 0, 0, false) >= 0)
+    int status = transfer(d, &d->ctrl, (len && (type & 128)) ? OUT : IN, 0, 0, false, NULL);
+    if (status >= 0)
         return n;
+    n = status;
 failed:
     if (trace_usb_scan) {
         debug_field("USB control failed, request ", req);
         debug_field(" value ", value);
         say("\n");
     }
-    return -1;
+    return n == USB_STALL ? USB_STALL : -1;
+}
+
+void usb_clear_tt(struct device *hub, const struct transfer *t)
+{
+    /* USB 2.0 11.24.2.3. We use the default single-TT alternate setting.
+       Clear both directions for endpoint zero, which shares one control pipe. */
+    u16 value = (t->d->addr << 4) | t->p->ep;
+    if (t->token == IN)
+        value |= 0x8000;
+    if (t->p->ep)
+        value |= 2 << 11; /* bulk */
+    else
+        control(hub, 0x23, 8, value ^ 0x8000, 1, NULL, 0);
+    control(hub, 0x23, 8, value, 1, NULL, 0);
 }
 struct cbw {
     u32 sig, tag, len;
@@ -171,8 +191,39 @@ static void trace_read_failure(u8 command, const char *phase, unsigned expected,
 #define trace_read_failure(command, phase, expected, received, cs) ((void)0)
 #endif
 
+static bool clear_halt(struct device *d, struct pipe *p, u8 direction)
+{
+    if (control(d, 2, 1, 0, direction | p->ep, NULL, 0) < 0)
+        return false;
+    p->toggle = 0;
+    return true;
+}
+
+static bool reset_storage(struct device *d)
+{
+    bool reset;
+    if (d->cbi_status.packet) {
+        u8 command[12];
+        memset(command, 0xff, sizeof command);
+        command[0] = 0x1d;
+        command[1] = 4;
+        reset = control(d, 0x21, 0, 0, d->iface, command, sizeof command) == sizeof command;
+    } else
+        reset = control(d, 0x21, 0xff, 0, d->iface, NULL, 0) == 0;
+    /* Attempt every clear even if the device rejected the reset. A new
+       command is safe only when the whole recovery sequence succeeded. */
+    bool ok = clear_halt(d, &d->in, 0x80);
+    ok &= clear_halt(d, &d->out, 0);
+    if (d->cbi_status.packet)
+        ok &= clear_halt(d, &d->cbi_status, 0x80);
+    d->needs_reset = !(reset && ok);
+    return !d->needs_reset;
+}
+
 static int scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsigned len)
 {
+    if (d->needs_reset && !reset_storage(d))
+        return -1;
     struct cbw cb = {.sig = 0x43425355, .tag = ++tag, .len = len, .flags = 0x80, .cdb_len = d->atapi ? 12 : clen};
     struct csw cs = {0};
     memcpy(cb.cmd, cmd, clen);
@@ -181,42 +232,54 @@ static int scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsig
     if (cbi) {
         /* UFI submits a padded 12-byte command with ADSC. A stalled ADSC
            rejects this command before there is a data or status phase. */
-        if (control(d, 0x21, 0, 0, d->iface, cb.cmd, 12) != 12)
+        got = control(d, 0x21, 0, 0, d->iface, cb.cmd, 12);
+        if (got == USB_STALL)
             return -1;
+        if (got != 12)
+            goto recover;
     } else {
-        got = transfer(d, &d->out, OUT, &cb, sizeof cb, false);
+        got = transfer(d, &d->out, OUT, &cb, sizeof cb, false, NULL);
         if (got != sizeof cb) {
             trace_read_failure(cmd[0], "command", sizeof cb, got, &cs);
             goto recover;
         }
     }
+    unsigned limit = sizeof bounce;
+    if (d->h->type == UHCI && (unsigned)d->in.packet * UHCI_WORK_TDS < limit)
+        limit = d->in.packet * UHCI_WORK_TDS;
     unsigned pos = 0;
     while (pos < len) {
         unsigned part = len - pos;
-        if (part > sizeof bounce)
-            part = sizeof bounce;
-        got = transfer(d, &d->in, IN, bounce, part, false);
+        if (part > limit)
+            part = limit;
+        unsigned partial = 0;
+        got = transfer(d, &d->in, IN, bounce, part, false, &partial);
+        bool stalled = got == USB_STALL;
+        if (stalled && clear_halt(d, &d->in, 0x80))
+            got = partial;
         if (got < 0 || (unsigned)got > part) {
             trace_read_failure(cmd[0], "data", part, got, &cs);
             goto recover;
         }
         memcpy((u8 *)buf + pos, bounce, got);
         pos += got;
-        if ((unsigned)got < part)
+        if (stalled || (unsigned)got < part)
             break;
     }
     if (cbi) {
         u8 sense[2];
-        got = transfer(d, &d->cbi_status, IN, sense, sizeof sense, true);
+        got = transfer(d, &d->cbi_status, IN, sense, sizeof sense, true, NULL);
         if (got != sizeof sense)
             goto recover;
         /* UFI returns ASC/ASCQ. INQUIRY and REQUEST SENSE leave the
            previous command's sense active. */
-        if (sense[0] && cmd[0] != 0x12 && cmd[0] != 3)
+        if ((sense[0] || sense[1]) && cmd[0] != 0x12 && cmd[0] != 3)
             return -1;
         return pos == len || cmd[0] == 3 ? (int)pos : -1;
     }
-    got = transfer(d, &d->in, IN, &cs, sizeof cs, false);
+    got = transfer(d, &d->in, IN, &cs, sizeof cs, false, NULL);
+    if (got == USB_STALL && clear_halt(d, &d->in, 0x80))
+        got = transfer(d, &d->in, IN, &cs, sizeof cs, false, NULL);
     if (got != sizeof cs || cs.sig != 0x53425355 || cs.tag != cb.tag || cs.status > 1) {
         trace_read_failure(cmd[0], "status", sizeof cs, got, &cs);
         goto recover;
@@ -226,18 +289,7 @@ static int scsi(struct device *d, const u8 *cmd, unsigned clen, void *buf, unsig
     trace_read_failure(cmd[0], "result", len, pos, &cs);
     return -1;
 recover:
-    if (cbi) {
-        memset(cb.cmd, 0xff, 12);
-        cb.cmd[0] = 0x1d;
-        cb.cmd[1] = 4;
-        control(d, 0x21, 0, 0, d->iface, cb.cmd, 12);
-        control(d, 2, 1, 0, 128 | d->cbi_status.ep, 0, 0);
-        d->cbi_status.toggle = 0;
-    } else
-        control(d, 0x21, 0xff, 0, d->iface, 0, 0);
-    control(d, 2, 1, 0, 128 | d->in.ep, 0, 0);
-    control(d, 2, 1, 0, d->out.ep, 0, 0);
-    d->in.toggle = d->out.toggle = 0;
+    reset_storage(d);
     return -1;
 }
 static u32 be32(const u8 *p)
@@ -523,7 +575,7 @@ static void scan_hub(struct device *hub)
             continue;
         hub_feature(hub, port, false, C_PORT_CONNECTION);
         if (hub_feature(hub, port, true, PORT_RESET) < 0)
-            continue;
+            goto isolate;
         u32 end = deadline(500);
         do {
             delay(10);
@@ -539,11 +591,39 @@ static void scan_hub(struct device *hub)
             if (attach_device(hub->h, hub->port, speed, hub, port))
                 continue;
         }
-        /* Isolate a device that may still answer at address zero. */
-        if (hub_feature(hub, port, false, PORT_ENABLE) < 0)
+    isolate:
+        /* Until isolation is confirmed, even a port on another hub of this
+           controller must not be reset to the default address. */
+        if (hub_feature(hub, port, false, PORT_ENABLE) < 0 || (hub_status(hub, port) & (HUB_RESETTING | HUB_ENABLED))) {
+            hub->h->enum_blocked = true;
             break;
+        }
     }
 }
+static bool disable_root_port(struct host *h, unsigned p, bool reclaim)
+{
+    if (h->type == UHCI) {
+        u16 port = h->base + 16 + 2 * p;
+        outw(port, inw(port) & ~0xeu);
+        return !(inw(port) & 4);
+    }
+    if (h->type == OHCI) {
+        unsigned off = 0x54 + 4 * p;
+        if (!reg_wait(h, off, 1 << 4, 0, 100))
+            return false;
+        wr(h, off, 1); /* ClearPortEnable */
+        return reg_wait(h, off, 2, 0, 20);
+    }
+    unsigned off = 0x44 + 4 * p;
+    u32 port = reg(h, off);
+    if (!reclaim && (port & 0x2000))
+        return true; /* Already routed to a companion. */
+    if (port & 0x100)
+        return false; /* A pending reset could enable the port again. */
+    wr(h, off, port & ~0x202eu);
+    return reg_wait(h, off, 4, 0, 20);
+}
+
 static void forget_devices(void)
 {
     /* Disable every root port before reusing USB addresses. A keyboard and a
@@ -557,17 +637,10 @@ static void forget_devices(void)
             if (!h->ready)
                 continue;
         }
-        for (unsigned p = 0; p < h->ports; p++) {
-            if (h->type == EHCI) {
-                unsigned off = 0x44 + 4 * p;
-                wr(h, off, reg(h, off) & ~0x202eu);
-            } else if (h->type == OHCI)
-                wr(h, 0x54 + 4 * p, 1);
-            else {
-                u16 port = h->base + 16 + 2 * p;
-                outw(port, inw(port) & ~0xeu);
-            }
-        }
+        h->enum_blocked = false;
+        for (unsigned p = 0; p < h->ports; p++)
+            if (!disable_root_port(h, p, true))
+                h->enum_blocked = true;
     }
     repeat.device = NULL;
     nd = 0;
@@ -599,6 +672,7 @@ void usb_scan(bool watch_late)
                 continue;
             }
             h->ready = h->type == EHCI ? ehci_init(h) : h->type == OHCI ? ohci_init(h) : uhci_init(h);
+            h->enum_blocked = false;
             if (!h->ready || trace_usb_scan) {
                 say(host_name(h->type));
                 say(h->ready ? " ready\n" : " unavailable\n");
@@ -612,19 +686,18 @@ void usb_scan(bool watch_late)
                 continue;
             h->watch_ports = h->last_connected = 0;
             u16 connected = h->type == OHCI ? ohci_connected_ports(h, scanned) : 0xffff;
-            for (unsigned p = 0; p < h->ports; p++) {
+            for (unsigned p = 0; p < h->ports && !h->enum_blocked && h->ready; p++) {
                 if (nd == COUNT(devices) || !(connected & (1u << p)))
                     continue;
                 int s = h->type == EHCI ? ehci_port(h, p) : h->type == OHCI ? ohci_port(h, p) : uhci_port(h, p);
-                if (s < 0)
-                    continue;
-                attach_device(h, p, s, NULL, 0);
+                if ((s < 0 || !attach_device(h, p, s, NULL, 0)) && h->ready && !disable_root_port(h, p, false))
+                    h->enum_blocked = true;
             }
         }
     /* Scanning appends children to the same bounded array. A hub is addressed
        before any of its children is reset to the default address. */
     for (unsigned i = 0; i < nd && nd < COUNT(devices); i++)
-        if (devices[i].hub && devices[i].h->ready)
+        if (devices[i].hub && devices[i].h->ready && !devices[i].h->enum_blocked)
             scan_hub(&devices[i]);
     bool needed[COUNT(hosts)] = {false};
     for (unsigned i = 0; i < nd; i++) {
@@ -924,8 +997,8 @@ static void poll_keyboards(void)
             if (COUNT(queued) - queued_count < COUNT(d->held))
                 break;
             u8 report[8];
-            int size =
-                d->key_queue ? uhci_keyboard_report(d, report) : transfer(d, &d->key, IN, report, sizeof report, true);
+            int size = d->key_queue ? uhci_keyboard_report(d, report)
+                                    : transfer(d, &d->key, IN, report, sizeof report, true, NULL);
             if (due || size >= 0)
                 trace_hid_poll(d, report, size);
             if (size != sizeof report)

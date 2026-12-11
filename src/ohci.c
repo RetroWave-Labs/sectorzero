@@ -469,6 +469,10 @@ int ohci_transfer(struct transfer *t)
         q->ed.head = tail;
         if (trace)
             report_failure(t, q, &d, first_frame);
+        if ((td->flags >> 28) == 4) {
+            t->actual = td->start ? td->start - phys(t->buf) : t->len;
+            return USB_STALL;
+        }
         return -1;
     }
     return td->start ? t->len - (td->end - td->start + 1) : t->len;

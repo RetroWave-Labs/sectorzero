@@ -2,7 +2,8 @@
 #include "core.h"
 enum { UHCI = 0, OHCI = 0x10, EHCI = 0x20 };
 #define PCI_ID_ZFMICRO_USB 0xa0f80e11u
-enum { MAX_USB_HOSTS = 8, UHCI_KEY_REPORTS = 8 };
+enum { MAX_USB_HOSTS = 8, UHCI_KEY_REPORTS = 8, UHCI_WORK_TDS = 128 };
+enum { USB_STALL = -2 };
 enum { OUT, IN, SETUP };
 enum { LOW, FULL, HIGH };
 struct host {
@@ -10,7 +11,7 @@ struct host {
     u16 pci;
     u16 watch_ports, last_connected; /* EHCI ports eligible for a late retry */
     u8 type, ports;
-    bool ready;
+    bool ready, enum_blocked;
     /* EHCI/UHCI registers remain ours even if the host was stopped at handoff. */
     bool reset_on_reboot;
 };
@@ -24,7 +25,7 @@ struct device {
     u8 addr, speed, port, hub_port; /* hub_port is one-based, as on the wire */
     struct pipe ctrl, in, out, key, cbi_status;
     u8 iface, key_iface;
-    bool storage, keyboard, atapi, hub;
+    bool storage, keyboard, atapi, hub, needs_reset;
     u8 key_queue; /* one-based UHCI queue, zero for synchronous polling */
     u8 held[6], modifiers;
     char storage_name[ISO_VOLUME_ID_BYTES + 1]; /* SCSI vendor/product or ISO volume ID */
@@ -36,6 +37,7 @@ struct transfer {
     void *buf;
     unsigned len, token, timeout_ms;
     bool periodic;
+    unsigned actual; /* Bytes received before a STALL. */
 };
 static inline u32 reg(struct host *h, unsigned off)
 {
@@ -53,6 +55,7 @@ void ehci_release_ports(struct host *);
 int ehci_port(struct host *, unsigned);
 u16 ehci_watch_sample(struct host *);
 int ehci_transfer(struct transfer *);
+void usb_clear_tt(struct device *hub, const struct transfer *);
 bool ohci_init(struct host *);
 void ohci_stop(struct host *);
 void ohci_idle(struct host *);

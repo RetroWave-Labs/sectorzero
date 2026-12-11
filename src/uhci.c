@@ -41,7 +41,7 @@ static u32 frame_lists[MAX_USB_HOSTS][1024] ALIGN(4096);
 static unsigned schedule_count;
 /* Only one synchronous request runs at a time. Idle controllers have an
    empty work QH, and each keyboard always uses its own descriptors. */
-static struct utd desc[128];
+static struct utd desc[UHCI_WORK_TDS];
 
 static void run(struct host *h)
 {
@@ -252,7 +252,8 @@ int uhci_transfer(struct transfer *t)
         unsigned n = (status + 1) & LENGTH_MASK;
         unsigned requested = ((desc[i].token >> 21) + 1) & LENGTH_MASK;
         if ((status & (ACTIVE | TD_ERRORS)) || n > requested || (t->token != IN && n != requested)) {
-            result = -1;
+            t->actual = result;
+            result = (status & (ACTIVE | TD_ERRORS)) == (1u << 22) ? USB_STALL : -1;
             break;
         }
         result += n;
