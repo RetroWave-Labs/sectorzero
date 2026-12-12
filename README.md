@@ -26,6 +26,10 @@ Select the USB disk and press Enter. Its boot sector reads the second sector thr
 
 Arrow keys move the selection in place on VGA and ANSI serial terminals such as GNU Screen. Enter boots the selected drive. Menus with more than 20 drives show them in groups as you navigate. Digits 1–9 select the corresponding menu row. On a disk, P cycles through the four primary MBR partition slots and back to the whole disk. R rescans USB ports and media. If a scan finds no USB boot drive, the menu watches eligible EHCI ports for three seconds. A device detected on two consecutive polls triggers one automatic rescan and preserves the current selection. Press X in the menu to reboot immediately from either console.
 
+Pushing a Git tag runs the [release workflow](.github/workflows/release.yml). It boots the images in QEMU and
+publishes the files below as individual GitHub Release assets with `SHA256SUMS`. The binaries display the
+version from [VERSION](VERSION). Both option ROMs use the default development PCI IDs.
+
 | Build output | How to use it |
 | --- | --- |
 | `sectorzero.lkrn` | Load it with a PXELINUX `LINUX` entry. It also works with QEMU's `-kernel`. |

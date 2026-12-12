@@ -71,7 +71,9 @@ build/cd/boot.img: boot/cd.asm build/sectorzero.bin
 	mkdir -p $(@D)
 	$(NASM) -f bin -o $@ $<
 build/sectorzero.iso: build/cd/boot.img
-	xorriso -as mkisofs -quiet -V SECTORZERO -b boot.img -no-emul-boot -boot-load-size $$(($$(stat -c %s $<) / 512)) -o $@ build/cd
+	xorriso -as mkisofs -quiet -V SECTORZERO -b boot.img -no-emul-boot \
+		$(if $(SOURCE_DATE_EPOCH),--set_all_file_dates "=$$SOURCE_DATE_EPOCH") \
+		-boot-load-size $$(($$(stat -c %s $<) / 512)) -o $@ build/cd
 build/sectorzero.rom: boot/rom.asm tools/rom.py build/sectorzero.bin FORCE
 	$(NASM) -DPCI_VENDOR=$(PCI_VENDOR) -DPCI_DEVICE=$(PCI_DEVICE) -DPCI_CLASS=$(PCI_CLASS) -f bin -o $@ $<
 	python3 tools/rom.py $@
