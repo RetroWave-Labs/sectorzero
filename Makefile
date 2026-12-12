@@ -16,8 +16,13 @@ all: build/sectorzero.lkrn build/sectorzero.pxe build/sectorzero.img build/secto
 
 build:
 	mkdir -p $@
-build/boot.o build/trace/boot.o build/menu-trace/boot.o: private override CPPFLAGS += -DSECTORZERO_VERSION='"$(file <VERSION)"'
-build/boot.o build/trace/boot.o build/menu-trace/boot.o: VERSION
+build/VERSION: FORCE | build
+	@version=$$(python3 tools/version.py) || exit 1; \
+	if [ ! -f $@ ] || [ "$$version" != "$$(cat $@)" ]; then \
+		printf '%s\n' "$$version" > $@; \
+	fi
+build/boot.o build/trace/boot.o build/menu-trace/boot.o: private override CPPFLAGS += -DSECTORZERO_VERSION='"$(file <build/VERSION)"'
+build/boot.o build/trace/boot.o build/menu-trace/boot.o: build/VERSION
 build/%.o: src/%.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 build/entry.o: src/entry.asm | build

@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
-BANNER = b"Sector Zero " + (ROOT / "VERSION").read_bytes().strip()
+BANNER = b"Sector Zero " + subprocess.check_output(["python3", ROOT / "tools/version.py"]).strip()
 STARTUP = BANNER + b" starting"
 MENU = b"\x1b[?7h"  # terminal wrapping restored after a complete menu update
 SYSMODS = Path("/usr/lib/syslinux/modules/bios")

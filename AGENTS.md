@@ -14,7 +14,8 @@ and documentation.
 - `src/platform.c` handles BIOS calls, VGA and serial I/O. `src/usb.c` handles enumeration and mass storage,
   and `src/keyboard.c` handles HID input. Each host controller has its own driver in `src/`.
 - Keep diagnostic output behind `SECTORZERO_DEBUG`. The trace helpers live in `src/debug.h` and `diag/vga.c`.
-- `VERSION` holds the two-component release number (e.g. `1.0`) shared by both banners and their tests.
+- `tools/version.py` resolves the exact tag or short Git ID for both banners and their tests. The release
+  job passes `SECTORZERO_TAG`. Keep the `VERSION` export placeholder in sync with the Git log format.
 
 ## Build and verify
 

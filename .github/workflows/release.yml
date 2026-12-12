@@ -27,13 +27,16 @@ jobs:
 
       - name: Build and verify boot images
         shell: bash
+        env:
+          SECTORZERO_TAG: ${{ github.ref_name }}
         run: |
           # Keep ISO timestamps stable when retrying the same release.
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           make -j"$(nproc)" all build/sectorzero-hotkey.rom
+          test "$(cat build/VERSION)" = "$GITHUB_REF_NAME"
           # Boot each entry point and exercise all three USB controller families.
-          python3 tests/boot.py --case pxelinux --case pxe --case floppy --case cd \
+          python3 tests/boot.py --case serial-menu --case pxelinux --case pxe --case floppy --case cd \
             --case rom --case rom-hotkey-serial --case ehci --case ohci --case uhci --case usb-cd
 
           # The PXE loader requests sectorzero.bin by name from the TFTP server.
